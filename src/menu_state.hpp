@@ -31,8 +31,14 @@ inline constexpr Box box(int b) {
 inline constexpr Label label(int b) {
     Box at = box(b);
     bool arrow = b == kPrevious || b == kNext;
-    return {{0.064f, at.pos.y, at.pos.z}, arrow ? Vec2{0.05f, 0.05f} : Vec2{0.25f, 0.022f}};
+    return {{0.064f, at.pos.y, at.pos.z}, arrow ? Vec2{0.05f, 0.05f} : Vec2{b < kRows ? 0.215f : 0.235f, 0.021f}};
 }
+
+inline constexpr float kPanelRadius = 0.026f;
+inline constexpr Box kOutline{{0.0485f, 0, 0}, {0.01f, 0.312f, 0.3945f}};  // just behind the panel's front
+inline constexpr Box kLine{{0.0555f, 0, 0.1262f}, {0.002f, 0.2f, 0.0016f}};  // under the title
+inline constexpr float kDotSize = 0.011f;  // at the end of a row, lit when the mod is on
+inline constexpr Vec3 lamp(int row) { return {0.0606f, -0.1195f, box(row).pos.z}; }
 
 // Quaternion.Euler(180, 90, 90), which turns text to face out of the panel.
 inline constexpr float kHalf = 0.70710678f;

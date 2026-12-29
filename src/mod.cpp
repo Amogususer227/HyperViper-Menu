@@ -76,29 +76,86 @@ std::string styled(std::string text) {
     return text;
 }
 
+// A box with rounded corners, made of cubes and flat columns. With slices, its color can change from top to bottom.
+class Rounded {
+public:
+    bool alive() const { return !parts_.empty() && parts_[0].object.alive(); }
+
+    void build(menu::Box const& box, float radius, int slices = 0) {
+        destroy();
+        at_ = box.pos;
+        Vec3 s = box.size;
+        float r = std::min({radius, s.y / 2, s.z / 2}), y = s.y - 2 * r, z = s.z - 2 * r;
+        auto cube = [this](Vec3 offset, Vec3 size, float level) {
+            if (size.y > 1e-5f && size.z > 1e-5f)
+                parts_.push_back({Object::shape(Shape::Cube, size, {}, false), offset, size, {}, level});
+        };
+        if (slices) {
+            cube({0, 0, (z + r) / 2}, {s.x, y, r}, 0);
+            cube({0, 0, -(z + r) / 2}, {s.x, y, r}, 1);
+            float h = z / static_cast<float>(slices);
+            for (int i = 0; i < slices; i++) {
+                float n = static_cast<float>(i) + 0.5f;
+                cube({0, 0, z / 2 - h * n}, {s.x, s.y, h}, n / static_cast<float>(slices));
+            }
+        } else {
+            cube({}, {s.x, y, s.z}, 0);
+            cube({}, {s.x, s.y, z}, 0);
+        }
+        // Slightly thinner, so they don't flicker where they overlap a slice of another color
+        Vec3 corner{2 * r, s.x / 2 - 0.0002f, 2 * r};
+        constexpr Quat kFlat{0, 0, -menu::kHalf, menu::kHalf};  // a column stands along y, and these face out along x
+        for (float side : {-1.0f, 1.0f})
+            for (float end : {-1.0f, 1.0f}) {
+                if ((side > 0 && y < 1e-5f) || (end > 0 && z < 1e-5f)) continue;  // already there
+                parts_.push_back({Object::shape(Shape::Column, corner, {}, false), {0, side * y / 2, end * z / 2}, corner, kFlat,
+                                  end > 0 ? 0.0f : 1.0f});
+            }
+    }
+    void destroy() { for (auto& p : parts_) p.object.destroy(); parts_.clear(); }
+    void setVisible(bool on) { for (auto& p : parts_) p.object.setVisible(on); }
+    void setColor(Color c) { for (auto& p : parts_) p.object.setColor(c); }
+    template <class F> void setColors(F colorAt) { for (auto& p : parts_) p.object.setColor(colorAt(p.level)); }  // 0 = top, 1 = bottom
+    void place(Pose hand, float scale, bool resize, float sink = 0) {
+        for (auto& p : parts_) {
+            if (resize) p.object.setSize(p.size * scale);
+            p.object.setPose(hand * Pose{(at_ + p.offset - Vec3{sink, 0, 0}) * scale, p.rot});
+        }
+    }
+
+private:
+    struct Part { Object object; Vec3 offset, size; Quat rot; float level; };
+    std::vector<Part> parts_;
+    Vec3 at_;
+};
+
 class MenuView {
 public:
     bool open() const { return panel_.alive(); }
 
     void build() {
         close();
-        auto cube = [](Vec3 size) { return Object::shape(Shape::Cube, size, {}, false); };
-        panel_ = cube(menu::kPanel.size);
-        outline_ = cube(kOutline.size);
+        panel_.build(menu::kPanel, menu::kPanelRadius, 18);
+        outline_.build(menu::kOutline, menu::kPanelRadius + 0.006f);
+        line_.build(menu::kLine, 1);
         pointer_ = Object::shape(Shape::Ball, {0.01f, 0.01f, 0.01f}, {}, false);
         title_ = Object::text(menu::kTitle.size, {});
         status_ = Object::text(menu::kStatus.size, {});
         footer_ = Object::text(menu::kFooter.size, {});
         for (int i = 0; i < menu::kButtonCount; i++) {
-            rows_[idx(i)].box = cube(menu::box(i).size);
+            rows_[idx(i)].box.build(menu::box(i), 1);  // fully round ends
             rows_[idx(i)].text = Object::text(menu::label(i).size, {});
         }
-        scale_ = -1;
+        for (int i = 0; i < menu::kRows; i++)
+            dots_[idx(i)].build({menu::lamp(i), {0.003f, menu::kDotSize, menu::kDotSize}}, 1);
+        scale_ = opened_ = -1;
         dirty = true;
     }
 
     void close() {
-        for (auto* o : {&panel_, &outline_, &title_, &status_, &footer_, &pointer_}) o->destroy();
+        for (auto* o : {&title_, &status_, &footer_, &pointer_}) o->destroy();
+        for (auto* o : {&panel_, &outline_, &line_}) o->destroy();
+        for (auto& d : dots_) d.destroy();
         for (auto& r : rows_) { r.box.destroy(); r.text.destroy(); }
     }
 
@@ -115,39 +172,50 @@ public:
             status_.setText(styled(s));
         }
 
-        float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(now * 2));  // fades back and forth, about every 3 seconds
-        panel_.setColor(menuSettings.rainbow ? rainbow(static_cast<float>(now) * 0.15f)
-                                             : lerp(theme.panelA, theme.panelB, pulse));
+        // Fades back and forth, about every 3 seconds, and flows down the panel
+        panel_.setColors([&](float level) {
+            if (menuSettings.rainbow) return rainbow(static_cast<float>(now) * 0.15f - level * 0.3f);
+            return lerp(theme.panelA, theme.panelB, 0.5f + 0.5f * static_cast<float>(std::sin(now * 2 - level * 1.6)));
+        });
         if (menuSettings.rainbowText) {
             Color ink = rainbow(static_cast<float>(now) * 0.25f);
             for (auto* t : {&title_, &status_, &footer_}) t->setColor(ink);
             for (auto& row : rows_) if (row.shown) row.text.setColor(ink);
         }
+        int pressed = flashed_;
+        float sink = 0;
         if (flashed_ >= 0) {
             float t = std::min(1.0f, static_cast<float>(now - flashedAt_) / 0.2f);
             auto& r = rows_[idx(flashed_)];
             r.box.setColor(lerp(theme.text, r.color, t));
+            sink = 0.003f * (1 - t);  // pushed in, then slides back out
             if (t >= 1) flashed_ = -1;
         }
 
-        float scale = menu::kScales[idx(menuSettings.size)];
+        // Grows quickly into place when it opens
+        if (opened_ < 0) opened_ = now;
+        float left = 1 - std::min(1.0f, static_cast<float>(now - opened_) / 0.15f);
+        float scale = menu::kScales[idx(menuSettings.size)] * (1 - 0.3f * left * left * left);
         bool resize = scale != scale_;
         scale_ = scale;
         auto place = [&](Object& o, Vec3 at, Vec3 size, Quat rot) {
             if (resize) o.setSize(size * scale);
             o.setPose(hand * Pose{at * scale, rot});
         };
-        auto placeText = [&](Object& o, menu::Label const& l) { place(o, l.pos, {1, 1, 1}, menu::kTextRot); };
-        place(panel_, menu::kPanel.pos, menu::kPanel.size, {});
-        if (menuSettings.outline) place(outline_, kOutline.pos, kOutline.size, {});
+        auto placeText = [&](Object& o, menu::Label const& l, float in = 0) {
+            place(o, l.pos - Vec3{in, 0, 0}, {1, 1, 1}, menu::kTextRot);
+        };
+        for (auto* o : {&panel_, &outline_, &line_}) o->place(hand, scale, resize);
         placeText(title_, menu::kTitle);
         placeText(status_, menu::kStatus);
         placeText(footer_, menu::kFooter);
         for (int i = 0; i < menu::kButtonCount; i++) {
             auto& r = rows_[idx(i)];
             if (!r.shown) continue;
-            place(r.box, menu::box(i).pos, menu::box(i).size, {});
-            placeText(r.text, menu::label(i));
+            float in = i == pressed ? sink : 0;
+            r.box.place(hand, scale, resize, in);
+            placeText(r.text, menu::label(i), in);
+            if (i < menu::kRows) dots_[idx(i)].place(hand, scale, resize, in);
         }
         pointer_.setPose({fingertip, {}});
     }
@@ -155,10 +223,7 @@ public:
     bool dirty = true;
 
 private:
-    struct Row { Object box, text; Color color; bool shown = true; };
-
-    // Slightly bigger than the panel and just behind its front
-    static constexpr menu::Box kOutline{{0.0485f, 0, 0}, {0.01f, 0.312f, 0.3945f}};
+    struct Row { Rounded box; Object text; Color color; bool shown = true; };
     static size_t idx(int i) { return static_cast<size_t>(i); }
 
     void refresh(menu::Theme const& theme) {
@@ -172,8 +237,10 @@ private:
         if (!menuSettings.hidePages) title += (title.empty() ? "" : " ") + ("<color=white>[" + page + "]</color>");
         title_.setText(styled(title));
         footer_.setText(menuSettings.hidePages ? "" : styled("Page " + page + " of " + std::to_string(pages)));
-        outline_.setVisible(menuSettings.outline);
-        outline_.setColor(theme.on);
+        // Always a soft edge; the Outline setting makes it bright
+        outline_.setColor(menuSettings.outline ? theme.on : lerp(theme.on, {0, 0, 0, 1}, 0.6f));
+        line_.setColor(lerp(theme.on, theme.text, 0.6f));
+        for (auto& d : dots_) d.setVisible(false);
         pointer_.setVisible(!menuSettings.hidePointer);
         for (int i = 0; i < menu::kRows; i++) {
             int item = nav.item(i);
@@ -190,6 +257,8 @@ private:
             std::string check = menuSettings.checkboxes && mod.kind == Mod::Toggle ? (mod.enabled ? "[x] " : "[  ] ") : "";
             set(i, true, check + mod.label() + (missing ? " (not in this version)" : ""),
                 missing || !unlocked() ? lerp(box, grey, 0.7f) : box, theme.text);
+            dots_[idx(i)].setVisible(mod.kind == Mod::Toggle);
+            dots_[idx(i)].setColor(mod.enabled ? theme.text : lerp(theme.off, {0, 0, 0, 1}, 0.55f));
         }
         set(menu::kPrevious, true, "<", theme.off, theme.text);
         set(menu::kNext, true, ">", theme.off, theme.text);
@@ -211,10 +280,12 @@ private:
         r.text.setText(arrow ? text : styled(text));
     }
 
-    Object panel_, outline_, title_, status_, footer_, pointer_;
+    Rounded panel_, outline_, line_;
+    std::array<Rounded, menu::kRows> dots_;
+    Object title_, status_, footer_, pointer_;
     std::array<Row, menu::kButtonCount> rows_;
     int flashed_ = -1;
-    double flashedAt_ = 0, statusAt_ = -1;
+    double flashedAt_ = 0, statusAt_ = -1, opened_ = -1;
     float scale_ = -1;
 } view;
 

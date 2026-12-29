@@ -16,7 +16,7 @@ static int failures = 0;
 #define CHECK(x) ((x) ? void() : (failures++, void(std::printf("FAILED line %d: %s\n", __LINE__, #x))))
 
 // ---- Simulated game ----
-struct Il2CppObject { bool alive = true, visible = true, isText = false; Pose pose; Vec3 size; Color color; std::string text; };
+struct Il2CppObject { bool alive = true, visible = true, isText = false; game::Shape shape = game::Shape::Cube; Pose pose; Vec3 size; Color color; std::string text; };
 static std::set<Il2CppObject*> live;
 namespace il2cpp {
 Ref::Ref(Il2CppObject* o) : handle_(reinterpret_cast<uintptr_t>(o)) {}
@@ -126,7 +126,7 @@ std::optional<Vec3> controller(bool l) { return sim::hands[l]; }
 void setController(bool l, Vec3 p) { sim::hands[l] = p; sim::changes++; }
 
 static Il2CppObject* make() { auto* o = new Il2CppObject; live.insert(o); sim::peak = std::max(sim::peak, live.size()); return o; }
-Object Object::shape(Shape, Vec3 size, Color c, bool) { Object o; auto* p = make(); p->size = size; p->color = c; o.object_ = il2cpp::Ref(p); return o; }
+Object Object::shape(Shape s, Vec3 size, Color c, bool) { Object o; auto* p = make(); p->shape = s; p->size = size; p->color = c; o.object_ = il2cpp::Ref(p); return o; }
 Object Object::text(Vec2 size, Color c, bool) { Object o = shape(Shape::Cube, {size.x, size.y, 0}, c, false); o.object_.get()->isText = true; return o; }
 bool Object::alive() const { return object_.get() && object_.get()->alive; }
 void Object::destroy() { if (alive()) { object_.get()->alive = false; live.erase(object_.get()); } object_.reset(); }
@@ -192,8 +192,12 @@ static void touch(int button) {
 }
 static std::string rowText(int button) {
     float scale = menu::kScales[size_t(menuSettings.size)];
-    Vec3 at = (sim::left * Pose{menu::label(button).pos * scale, {}}).pos;
-    for (auto* o : live) if (o->isText && o->visible && length(o->pose.pos - at) < 1e-4f) return o->text;
+    for (auto* o : live) {
+        if (!o->isText || !o->visible) continue;
+        Vec3 off = rotate(inverse(sim::left.rot), o->pose.pos - sim::left.pos) - menu::label(button).pos * scale;
+        // A button that was just pressed is pushed in a little
+        if (std::fabs(off.y) < 1e-4f && std::fabs(off.z) < 1e-4f && off.x < 1e-4f && off.x > -0.0031f * scale) return o->text;
+    }
     return "";
 }
 static void dump(char const* file) {  // for tests/render.py
@@ -202,8 +206,11 @@ static void dump(char const* file) {  // for tests/render.py
     for (auto* o : live) {
         if (!o->visible || o->text.find('\n') != o->text.npos) continue;  // skips the enabled mods list
         Vec3 p = rotate(back, o->pose.pos - sim::left.pos);
-        out << o->isText << '\t' << p.x << '\t' << p.y << '\t' << p.z << '\t' << o->size.x << '\t' << o->size.y << '\t'
-            << o->size.z << '\t' << o->color.r << '\t' << o->color.g << '\t' << o->color.b << '\t' << o->text << '\n';
+        Vec3 s = o->size;
+        if (o->shape == game::Shape::Column) s = {s.y * 2, s.x, s.z};  // turned to face you
+        out << (o->isText ? "text" : o->shape == game::Shape::Cube ? "cube" : "round") << '\t'
+            << p.x << '\t' << p.y << '\t' << p.z << '\t' << s.x << '\t' << s.y << '\t'
+            << s.z << '\t' << o->color.r << '\t' << o->color.g << '\t' << o->color.b << '\t' << o->text << '\n';
     }
 }
 static bool restored() {
@@ -253,7 +260,7 @@ static void testEveryMod() {
     auto& all = categories();
     size_t total = 0, dead = 0;
     sim::in.y = true;
-    frames(2);
+    frames(16);  // until it has finished opening
     std::set<std::string> names;
     for (size_t c = 0; c < all.size(); c++) {
         int at = int(c) + 1;  // the Enabled tab comes first
@@ -891,6 +898,48 @@ static void testSound() {
     clean();
 }
 
+static void testLook() {
+    clean();
+    menuSettings = {};
+    for (int i = 0; i < menu::kButtonCount; i++) CHECK(menu::lamp(0).y - menu::kDotSize / 2 > -menu::box(0).size.y / 2);
+    sim::in.y = true;
+    frames(1);
+    auto widest = [] { float w = 0; for (auto* o : live) if (!o->isText) w = std::max(w, o->size.y); return w; };
+    float first = widest();
+    frames(30);
+    CHECK(first < widest() - 0.01f);                              // grows as it opens
+    CHECK(std::fabs(widest() - menu::kOutline.size.y) < 1e-4f);   // then stays at its full size
+    // Every solid part of the menu stays inside the edge around it, and the panel has more than one color at once
+    std::set<float> reds;
+    int round = 0;
+    for (auto* o : live) {
+        if (o->isText || !o->visible) continue;
+        round += o->shape == game::Shape::Column;
+        Vec3 p = rotate(inverse(sim::left.rot), o->pose.pos - sim::left.pos);
+        if (std::fabs(p.x - menu::kPanel.pos.x) < 1e-5f) {
+            reds.insert(o->color.r);
+            CHECK(std::fabs(p.y) + (o->shape == game::Shape::Column ? o->size.x : o->size.y) / 2 <= menu::kPanel.size.y / 2 + 1e-5f);
+            CHECK(std::fabs(p.z) + o->size.z / 2 <= menu::kPanel.size.z / 2 + 1e-5f);
+        }
+    }
+    CHECK(round >= 30 && reds.size() > 5);
+    // The lamp at the end of a row lights up with its mod
+    touch(1);
+    auto lamp = [] {
+        Vec3 at = (sim::left * Pose{menu::lamp(0), {}}).pos;
+        for (auto* o : live) if (!o->isText && o->visible && length(o->pose.pos - at) < 1e-4f) return o->color.g;
+        return -1.0f;
+    };
+    frames(30);
+    float off = lamp();
+    touch(0); frames(30);
+    CHECK(off >= 0 && lamp() > off + 0.3f);
+    touch(0); frames(30);
+    CHECK(lamp() == off);
+    touch(menu::kBack);
+    clean();
+}
+
 static void testExtras() {
     clean();
     // One frame of just this mod: what it makes of a velocity
@@ -965,7 +1014,7 @@ static void testMenuSettings() {
         for (auto* o : live) if (o->isText && o->visible && length(o->pose.pos - at) < 1e-4f) return o->text;
         return std::string("?");
     };
-    auto reopen = [] { sim::in = {}; frames(2); sim::in.y = true; frames(2); };
+    auto reopen = [] { sim::in = {}; frames(2); sim::in.y = true; frames(16); };
     pressMod("Uppercase Mode"); reopen();
     CHECK(title() == "HYPERVIPER MENU <color=white>[1]</color>" && rowText(1) == "FLY" && rowText(menu::kNext) == ">");
     pressMod("Lowercase Mode"); reopen();
@@ -1056,6 +1105,7 @@ int main() {
     testRig();
     testSound();
     testExtras();
+    testLook();
     testEnabledTab();
     testMenuSettings();
     testLateStart();
