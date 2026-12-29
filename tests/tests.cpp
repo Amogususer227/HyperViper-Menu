@@ -45,6 +45,8 @@ int restarts = 0;
 game::MicQuality mic{16000, 20000};
 bool rigFirst = true;  // whether the game poses your monkey before or after it moves you
 int jumps = 0;
+float wallAt = -1;  // something this close in every direction, facing wallNormal
+Vec3 wallNormal{0, 1, 0};
 // Body tracking, like GorillaIK: your torso's real direction, stored compared to your monkey's
 bool tracking = false, bending = false, bendFirst = false;
 Quat torso;
@@ -76,6 +78,11 @@ void setTune(Tune t, float v) { sim::tunes[int(t)] = v; sim::changes++; }
 void setFrozen(bool on) { sim::frozen = on; sim::changes++; }
 void setArmLength(float m) { sim::arm = m; sim::changes++; }
 std::optional<Vec3> raycast(Vec3 from, Vec3 d, float far, Vec3* normal) {
+    if (sim::wallAt >= 0) {
+        if (far < sim::wallAt) return std::nullopt;
+        if (normal) *normal = sim::wallNormal;
+        return from + d * sim::wallAt;
+    }
     if (far < 10) return std::nullopt;
     if (normal) *normal = d * -1;
     return from + d * 10;
@@ -319,7 +326,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total >= 330);
+    CHECK(total >= 390);
 }
 
 static void enableAll() {
@@ -634,7 +641,7 @@ static void testNewMods() {
 
     // Airstrike: 30 metres above the spot, already falling. The teleport must not cancel the speed.
     pressMod("Airstrike [RG + RT]");
-    sim::right = {{0, 2, 0}, {}};
+    sim::right = {{0, 2, 0}, euler(-90, 0, 0)};  // fingers ahead
     sim::in.rightGrab = true; frames(2);
     sim::in.rightTrigger = 1; frames(1);
     CHECK(length(sim::pos - Vec3{0, 31, 10}) < 0.01f && sim::vel.y < -19);
@@ -646,7 +653,7 @@ static void testNewMods() {
     pressMod("Portal Gun [RG + RT / LT]");
     sim::in.rightGrab = true; frames(2);
     sim::in.rightTrigger = 1; frames(1); sim::in.rightTrigger = 0;
-    sim::right.rot = yaw(kPi / 2); sim::in.leftTrigger = 1; frames(1);
+    sim::right.rot = euler(-90, 90, 0); sim::in.leftTrigger = 1; frames(1);
     sim::in = {}; frames(2);
     CHECK(sim::pos.y == 1);
     sim::head.pos = {0, 3, 9.7f}; sim::vel = {0, 0, 5};
@@ -1049,7 +1056,7 @@ static void testSearch() {
     CHECK(!typing.press(-1, 10.06) && typing.press(1, 10.12, menu::kKeyCooldown));
 
     type("wallwalk");
-    CHECK(floatingRow(0).rfind("wallwalk", 0) == 0 && floatingRow(1) == "Wall Walk [Grips]" && floatingRow(2).empty());
+    CHECK(floatingRow(0).rfind("wallwalk", 0) == 0 && floatingRow(1) == "Wall Walk [Grips]" && floatingRow(2) == "Legitimate Wall Walk [Grips]" && floatingRow(3).empty());
     frames(30);
     dumpSearch("menu-search-one.tsv");
     key(menu::kEnter);
@@ -1197,6 +1204,407 @@ static void testExtras() {
     for (auto& c : categories()) for (auto& m : c.mods) CHECK(m.name.find("Preset") == std::string::npos);
 }
 
+static bool near(Vec3 a, Vec3 b, float off = 1e-3f) { return length(a - b) < off; }
+
+// The pull mod and the 50 added with it
+static void testFifty() {
+    clean();
+    Vec3 const start = sim::pos;
+    Pose const headBefore = sim::head, rightBefore = sim::right;
+    sim::head = {{0, 2, 0}, {}};
+    game::Input was{};
+    // One frame of just this mod
+    auto once = [&](char const* n, Vec3 vel = {}, bool touching = false) {
+        now += 0.014;
+        sim::vel = vel; sim::touching = touching;
+        Frame f{sim::in, was, sim::head, sim::left, sim::right, vel, start, 0.014f, now};
+        named(n).tick(f);
+        was = sim::in;
+        return f;
+    };
+    // Lands, then pushes off at `vel`. Returns how far that moved you.
+    auto pushOff = [&](Vec3 vel) { frames(1); once("Pull Mod [Grips]", vel, true); auto f = once("Pull Mod [Grips]", vel, false); CHECK(near(f.vel, vel)); return f.pos - start; };
+    auto& power = *named("Pull Mod Power").value;
+    power = 0;
+    CHECK(length(pushOff({6.5f, 3, 0})) == 0);  // no grip
+    for (auto [setting, most] : {std::pair{0, 0.25f}, {1, 0.5f}, {2, 1.0f}, {3, 2.0f}}) {
+        power = setting;
+        for (bool left : {false, true}) {
+            sim::in = {.leftGrab = left, .rightGrab = !left};
+            CHECK(near(pushOff({6.5f, 3, 0}), {most, 0, 0}));     // along the ground only, the way you go
+            CHECK(near(pushOff({0, 3, -3.25f}), {0, 0, -most / 2}));  // slower pulls less
+        }
+    }
+    CHECK(length(pushOff({0, 5, 0})) == 0);
+    CHECK(near(once("Pull Mod [Grips]", {6.5f, 0, 0}, false).pos, start));  // only as you let go
+    CHECK(near(once("Pull Mod [Grips]", {6.5f, 0, 0}, true).pos, start));
+    sim::wallAt = 0.8f;
+    CHECK(near(pushOff({6.5f, 0, 0}), {0.5f, 0, 0}));  // stops before a wall
+    sim::wallAt = -1;
+    power = 0;
+    sim::in = {}; frames(1);
+
+    // Flying and dashing
+    CHECK(near(once("Dash Fly [A]", {1, 1, 1}).vel, {1, 1, 1}));
+    sim::in.a = true;
+    CHECK(near(once("Dash Fly [A]").vel, {0, 0, 8}));
+    was = {};
+    float left = once("Dash Left [A]").vel.x;
+    CHECK(left < -1 && once("Dash Left [A]").vel.x == 0);  // once per press
+    was = {};
+    CHECK(std::fabs(once("Dash Right [A]").vel.x + left) < 1e-3f);
+    Vec3 v = once("Zero Gravity Slingshot Fly [A]").vel;
+    CHECK(v.z > 0.05f && std::fabs(v.y - 9.81f * 0.014f) < 1e-3f);
+    sim::in = {};
+    CHECK(length(once("Zero Gravity Slingshot Fly [A]").vel) == 0);
+    CHECK(length(once("Slingshot Bark Fly [Sticks]").vel) == 0);
+    CHECK(once("Bark Fly [Sticks]").vel.y > 0.1f);  // floats
+    sim::in = {.leftStick = {0, 1}, .rightStick = {0, 1}};
+    for (auto n : {"Bark Fly [Sticks]", "Slingshot Bark Fly [Sticks]"}) { v = once(n).vel; CHECK(v.z > 0.3f && v.y > 0.3f && std::fabs(v.x) < 1e-3f); }
+    sim::in = {};
+    pressMod("Noclip Dash [A]"); frames(2);
+    CHECK(sim::collisions);
+    sim::in.a = true; sim::vel = {}; frames(2);
+    CHECK(!sim::collisions && sim::vel.z > 0.2f);
+    sim::in = {}; frames(2);
+    CHECK(sim::collisions);
+    clean();
+
+    // On the ground
+    sim::in.leftStick = {0, 1};
+    auto f = once("Sticky Drive [LS]", {3, 3, 3});  // the simulated floor is 10 m down
+    CHECK(length(f.vel) == 0 && f.pos.z > start.z && std::fabs(f.pos.y - start.y + 9.25f) < 1e-3f);
+    sim::wallAt = 0.2f;
+    CHECK(near(once("Sticky Drive [LS]").pos, start));  // not through a wall
+    sim::wallAt = -1;
+    sim::in = {.a = true};
+    f = once("Long Jump [A]", {4, 2, 0});
+    CHECK(near(f.vel, {4, 2, 0}) && std::fabs(f.pos.x - start.x - 4 * 0.6f * 0.014f) < 1e-4f && f.pos.y == start.y);
+    CHECK(near(once("Long Jump [A]", {1, 0, 0}).vel, {4, 2, 0}));  // keeps the speed you jumped with...
+    now += 0.6;
+    CHECK(near(once("Long Jump [A]", {1, 0, 0}).vel, {1, 0, 0}));  // ...for half a second
+    sim::in = {}; once("Long Jump [A]");
+    CHECK(once("Ground Helper [RG]", {1, 5, 1}).vel.y == 5);
+    sim::in.rightGrab = true;
+    CHECK(near(once("Ground Helper [RG]", {1, 5, 1}).vel, {1, 0, 1}) && once("Ground Helper [RG]", {0, -3, 0}).vel.y == -3);
+
+    // Walls. This one faces -x, so it pushes you off towards -x
+    sim::wallNormal = {-1, 0, 0}; sim::wallAt = 0.1f;
+    frames(1); once("Wall Helper [RG]", {}, true);
+    CHECK(near(once("Wall Helper [RG]", {-4, 3, 2}, false).vel, {0, 3, 2}));
+    CHECK(near(once("Wall Helper [RG]", {-1, 3, 2}, false).vel, {0, 3, 2}));  // until you touch something or let go
+    sim::in.rightTrigger = 1;
+    CHECK(near(once("Wall Helper [RG]", {0, 4, 0}, false).vel, {0, 6, 0}));
+    CHECK(near(once("Wall Helper [RG]", {0, 4, 0}, false).vel, {0, 4, 0}));  // once per pull
+    sim::in = {};
+    CHECK(near(once("Wall Helper [RG]", {-4, 3, 2}, false).vel, {-4, 3, 2}));
+    CHECK(length(once("Legitimate Wall Walk [Grips]", {}, true).vel) == 0);
+    sim::in.rightGrab = true;
+    CHECK(once("Legitimate Wall Walk [Grips]", {}, true).vel.x > 0.01f);  // towards the wall
+    sim::wallAt = 3;
+    CHECK(length(once("Legitimate Wall Walk [Grips]", {}, false).vel) == 0);
+    sim::wallAt = -1; sim::wallNormal = {0, 1, 0};
+    once("Play Space Drag [Grips]"); once("Play Space Drag [Grips]");
+    sim::right.pos.x += 0.1f;
+    CHECK(near(once("Play Space Drag [Grips]").vel, {-1, 0, 0}));  // you go the other way than your hand
+    sim::in = {};
+    sim::right.pos.x += 0.1f;
+    CHECK(length(once("Play Space Drag [Grips]").vel) == 0);
+    sim::right = rightBefore;
+    frames(1);
+
+    // Things you place
+    size_t before = live.size();
+    sim::right.pos = {3, 2, 1};
+    for (auto n : {"Checkpoint [RG / A]", "C4 [RG / A]", "Advanced Checkpoints [RG / LS / A]"}) {
+        was = {}; sim::in = {.a = true};
+        f = once(n);
+        CHECK(near(f.pos, start) && length(f.vel) == 0);  // nothing placed yet
+        sim::in = {.rightGrab = true}; once(n);
+        CHECK(live.size() > before);
+        sim::in = {.a = true}; f = once(n);
+        if (named(n).name[1] == '4') CHECK(near(f.vel, normalized(Vec3{0, 1.65f, 0} - sim::right.pos) * 25));
+        else CHECK(near(f.pos - start, sim::right.pos - sim::head.pos));
+        named(n).off();
+        CHECK(live.size() == before);
+    }
+    was = {};
+    char const* many = "Advanced Checkpoints [RG / LS / A]";
+    for (float x : {1.0f, 2.0f, 3.0f}) {
+        sim::right.pos = {x, 2, 0};
+        sim::in = {.rightGrab = true}; once(many); sim::in = {}; once(many);
+    }
+    auto goesTo = [&] { sim::in = {.a = true}; float x = once(many).pos.x - start.x; sim::in = {}; once(many); return x; };
+    CHECK(std::fabs(goesTo() - 3) < 1e-3f);  // the newest
+    sim::in.leftStick.x = 1; once(many); once(many); sim::in = {}; once(many);
+    CHECK(std::fabs(goesTo() - 1) < 1e-3f);  // one step per flick, and round to the first
+    sim::in.leftStick.x = -1; once(many); sim::in = {}; once(many);
+    CHECK(std::fabs(goesTo() - 3) < 1e-3f);
+    for (int i = 0; i < 30; i++) { sim::in = {.rightGrab = true}; once(many); sim::in = {}; once(many); }
+    CHECK(live.size() == before + 12);
+    named(many).off();
+    CHECK(live.size() == before);
+    was = {};
+    sim::in = {}; pressMod("Drop Platform [A]"); frames(1);
+    before = live.size();  // the on-screen list of what is on may have come up
+    for (int i = 0; i < 20; i++) { now += 0.5; sim::in = {.a = true}; frames(2); sim::in = {}; frames(2); }
+    CHECK(live.size() == before + 12);
+    bool solid = false;
+    for (auto* o : live) solid = solid || std::fabs(o->pose.pos.y - 0.95f) < 1e-3f;
+    CHECK(solid);
+    pressMod("Drop Platform [A]"); frames(1);
+    CHECK(live.size() <= before);
+
+    // Time and size
+    clean();
+    *named("Timer Speed").value = 5;
+    pressMod("Timer"); frames(1);
+    CHECK(sim::timeScale == 2);
+    pressMod("Cinematic Slow Motion"); frames(1);
+    CHECK(!named("Timer").enabled);
+    clean();
+    CHECK(sim::timeScale == 1);
+    *named("Timer Speed").value = 3;
+    *named("Arm Length").value = 3;
+    pressMod("Extenders [RT]"); frames(1);
+    CHECK(sim::arm < 1.05f);
+    frames(80);
+    CHECK(std::fabs(sim::arm - 1.6f) < 1e-3f);
+    sim::in.rightTrigger = 1; frames(36);
+    CHECK(sim::arm > 1.2f && sim::arm < 1.4f);
+    pressMod("Long Arms"); frames(1);
+    CHECK(!named("Extenders [RT]").enabled && std::fabs(sim::arm - 1.6f) < 1e-3f);
+    clean();
+    CHECK(restored());
+
+    // Heads
+    auto headIs = [](Quat want) { return angleBetween(sim::rig.head.rot, sim::head.rot * want) < 0.5f; };
+    for (auto [n, want] : {std::pair{"Upside Down Head", euler(0, 0, 180)}, {"Backwards Head", euler(0, 180, 0)}, {"Sideways Head", euler(0, 90, 0)}, {"Broken Neck", euler(0, 0, 90)}}) {
+        pressMod(n); frames(2);
+        CHECK(headIs(want));
+        pressMod(n); frames(2);
+        CHECK(headIs({}));
+    }
+    pressMod("Head Bang");
+    int nods = 0;
+    float last = 0, most = 0, least = 90;
+    for (int i = 0; i < 720; i++) {
+        frames(1);
+        float a = angleBetween(sim::rig.head.rot, sim::head.rot);
+        nods += a > last + 20;
+        most = std::max(most, a); least = std::min(least, a);
+        last = a;
+    }
+    CHECK(nods >= 26 && nods <= 27 && most > 40 && least < 5);  // 159 a minute
+    clean();
+    sim::head = headBefore; sim::right = rightBefore; sim::pos = start;
+    frames(2);
+    CHECK(live.empty() && restored());
+}
+
+// Mods that move your hands: what the game sees while it moves you, and that it's put back every frame
+static void testHands() {
+    clean();
+    Pose const headBefore = sim::head, leftBefore = sim::left, rightBefore = sim::right;
+    sim::head = {{0, 2, 0}, {}};
+    Vec3 const home[2]{sim::hands[0], sim::hands[1]};
+    Vec3 seen[2];
+    auto step = [&] {
+        now += 1 / 72.0;
+        Vec3 real[2]{sim::hands[0], sim::hands[1]};
+        beforeMovement(now);
+        for (int i : {0, 1}) seen[i] = sim::hands[i];
+        modFrame(now);
+        CHECK(near(sim::hands[0], real[0], 1e-4f) && near(sim::hands[1], real[1], 1e-4f));
+    };
+    auto steps = [&](int n) { for (int i = 0; i < n; i++) step(); };
+    auto unmoved = [&] { return near(seen[0], sim::hands[0], 1e-4f) && near(seen[1], sim::hands[1], 1e-4f); };
+    std::vector<char const*> const all{"Auto Walk [LS]", "Auto Funny Run [RG]", "Auto Pinch Climb [RG]", "Auto Elevator Climb [RG]", "Flick Jump [A]",
+        "Throw Controllers [X / A]", "Controller Flick [X / A]", "Flip Hands", "Freeze Left Hand", "Freeze Right Hand",
+        "Stick Long Arms", "Multiplied Long Arms", "Vertical Long Arms", "Horizontal Long Arms"};
+    game::Input const everything{.leftGrab = true, .rightGrab = true, .x = true, .a = true, .leftStick = {0.9f, 0.9f}};
+    *named("Arm Length").value = 3;
+    for (auto n : all) {
+        pressMod(n);
+        bool always = std::string(n).back() != ']';
+        steps(3);
+        if (std::string(n).rfind("Freeze", 0) != 0) CHECK(unmoved() == !always);
+        sim::in = everything;
+        float most[2]{};
+        for (int i = 0; i < 72; i++) {
+            sim::hands[0].x += 0.002f; sim::hands[1].x -= 0.002f;
+            step();
+            for (int h : {0, 1}) { most[h] = std::max(most[h], length(seen[h] - sim::hands[h])); CHECK(std::isfinite(length(seen[h]))); }
+        }
+        std::string name = n;
+        bool rightOnly = name == "Auto Elevator Climb [RG]" || name == "Flick Jump [A]" || name == "Freeze Right Hand";
+        if ((most[0] > 0.02f) != (name != "Freeze Left Hand") || (most[1] > 0.02f) != !rightOnly) { CHECK(!"wrong hands"); std::printf("  %s\n", n); }
+        sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
+        step();
+        CHECK(unmoved());  // public: off from the very first frame
+        clean();
+        sim::hands[0] = home[0]; sim::hands[1] = home[1];
+        steps(2);
+        CHECK(unmoved());
+    }
+    Vec3 const head = sim::head.pos;
+    auto check = [&](char const* n, Vec3 right, Vec3 left) {
+        pressMod(n); steps(3);
+        if (!near(seen[0], right) || !near(seen[1], left)) { CHECK(!"wrong place"); std::printf("  %s\n", n); }
+        clean(); steps(1);
+    };
+    auto arm = [&](Vec3 p, float x, float y) { Vec3 d = p - head; return head + Vec3{d.x * x, d.y * y, d.z * x}; };
+    check("Flip Hands", home[1], home[0]);
+    *named("Arm Length").value = 3;
+    check("Multiplied Long Arms", arm(home[0], 1.6f, 1.6f), arm(home[1], 1.6f, 1.6f));
+    check("Vertical Long Arms", arm(home[0], 1, 1.6f), arm(home[1], 1, 1.6f));
+    check("Horizontal Long Arms", arm(home[0], 1.6f, 1), arm(home[1], 1.6f, 1));
+    check("Stick Long Arms", home[0] + Vec3{0, 0, 0.6f}, home[1] + Vec3{0, 0, 0.6f});
+    // A frozen hand still comes along with you
+    pressMod("Freeze Left Hand"); steps(1);
+    sim::head.pos.y += 1; sim::hands[0].y += 1; sim::hands[1].y += 1;
+    sim::hands[1].x -= 0.3f;
+    step();
+    CHECK(near(seen[1], home[1] + Vec3{0, 1, 0}) && near(seen[0], sim::hands[0]));
+    clean();
+    sim::head.pos = head; sim::hands[0] = home[0]; sim::hands[1] = home[1]; steps(1);
+    pressMod("Throw Controllers [X / A]"); steps(1);
+    sim::in.a = true; steps(36);  // half a second: falls 1.2 m
+    CHECK(seen[0].y < home[0].y - 1.0f && seen[0].y > home[0].y - 1.5f && near(seen[1], home[1]));
+    sim::in = {}; step();
+    CHECK(unmoved());
+    clean(); steps(1);
+    pressMod("Controller Flick [X / A]"); steps(1);
+    for (int i = 0; i < 30; i++) { sim::hands[1].z += 2 / 72.0f; step(); }
+    sim::in.x = true; sim::hands[1].z += 2 / 72.0f; step();
+    Vec3 let = sim::hands[1];
+    steps(36);  // moved at 2 m/s, so it flies about 1 m further
+    CHECK(std::fabs(seen[1].z - let.z - 1) < 0.15f && std::fabs(seen[1].y - let.y) < 0.05f);
+    clean();
+    sim::hands[1] = home[1];
+    sim::head = headBefore; sim::left = leftBefore; sim::right = rightBefore;
+    frames(2);
+    CHECK(restored());
+}
+
+static void testNewSettings() {
+    clean();
+    auto reopen = [] { sim::in = {}; frames(2); sim::in.y = true; frames(16); };
+    // Search and Return can be hidden, and then don't work
+    reopen();
+    touch(1);
+    CHECK(rowText(menu::kBack) == "Return");
+    pressMod("Disable Return Button"); pressMod("Disable Search Button"); reopen(); touch(1);
+    CHECK(rowText(menu::kBack).empty());
+    std::string first = rowText(0);
+    touch(menu::kBack); touch(menu::kSearch);
+    CHECK(rowText(0) == first);
+    reopen();
+    CHECK(rowText(0).rfind("Enabled", 0) == 0);  // closing and opening is the way back
+    pressMod("Disable Return Button"); pressMod("Disable Search Button"); reopen();
+
+    // A to Z, and every row still opens and presses what it says
+    pressMod("Alphabetize Menu"); pressMod("Swap Button Colors"); reopen();
+    dump("menu-sorted.tsv");
+    pressMod("Swap Button Colors"); reopen();
+    CHECK(rowText(0).rfind("Enabled", 0) == 0);
+    auto lower = [](std::string t) { for (auto& c : t) c = char(std::tolower((unsigned char)c)); return t; };
+    std::string last;
+    size_t shown = categories().size();
+    for (size_t i = 1; i <= shown; i++) {
+        size_t row = i % size_t(menu::kRows);
+        if (row == 0) touch(menu::kNext);
+        CHECK(lower(rowText(int(row))) > last);
+        last = lower(rowText(int(row)));
+    }
+    touch(menu::kNext);
+    CHECK(rowText(0).rfind("Enabled", 0) == 0);
+    std::string tab = rowText(1);
+    Category* opened = nullptr;
+    for (auto& c : categories()) if (c.name == tab) opened = &c;
+    CHECK(opened);
+    touch(1);
+    Mod* second = nullptr;
+    for (auto& m : opened->mods) if (m.label() == rowText(1)) second = &m;
+    CHECK(second && lower(rowText(0)) < lower(rowText(1)));
+    if (second && second->kind == Mod::Toggle) { touch(1); CHECK(second->enabled); touch(1); CHECK(!second->enabled); }
+    pressMod("Alphabetize Menu"); reopen();
+    touch(menu::kBack);
+    while (rowText(0).rfind("Enabled", 0) != 0) touch(menu::kNext);
+
+    // Guns
+    sim::in = {}; frames(2);
+    Pose const leftBefore = sim::left, rightBefore = sim::right;
+    sim::left = {{-1, 1, 0}, {}}; sim::right = {{1, 1, 0}, {}};
+    auto gun = [](game::Input in) { Frame f{in, in, sim::head, sim::left, sim::right, {}, {}, 0.014f, now}; return gunHand(f); };
+    game::Input const grip{.rightGrab = true}, both{.rightGrab = true, .rightTrigger = 1}, lefts{.leftGrab = true, .leftTrigger = 1};
+    CHECK(!gun({}).grip && gun(grip).grip && !gun(grip).trigger && gun(both).trigger && !gun(lefts).grip && gun(grip).hand.pos.x == 1);
+    pressMod("Gripless Guns");
+    CHECK(gun({}).grip && !gun({}).trigger);
+    pressMod("Gripless Guns"); pressMod("Triggerless Guns");
+    CHECK(!gun({}).trigger && gun(grip).trigger);
+    pressMod("Triggerless Guns"); pressMod("Swap Gun Hand");
+    CHECK(gun(lefts).grip && gun(lefts).trigger && !gun(both).grip && gun(lefts).hand.pos.x == -1);
+    pressMod("Swap Gun Hand");
+    // The dot moves smoothly only when that is on
+    pressMod("Teleport Gun [RG + RT]");
+    sim::in = grip; frames(3);
+    auto dot = [] { for (auto* o : live) if (!o->isText && o->visible) return o->pose.pos; return Vec3{}; };
+    CHECK(near(dot(), {1, -9, 0}));  // along the fingers, not the top of the controller
+    pressMod("Smooth Gun Pointer"); frames(1);
+    sim::right.pos.x = 2; frames(2);
+    CHECK(dot().x > 1.1f && dot().x < 1.6f);
+    frames(72);
+    CHECK(near(dot(), {2, -9, 0}, 0.01f));
+    pressMod("Smooth Gun Pointer");
+    sim::left = leftBefore; sim::right = rightBefore;
+    clean();
+    CHECK(live.empty() && restored());
+}
+
+// Everything you aim goes the way your hand faces: along the fingers, like the menu's touch ball
+static void testPointing() {
+    clean();
+    Pose const leftBefore = sim::left, rightBefore = sim::right;
+    Vec3 const start = sim::pos;
+    for (Quat turn : {euler(-90, 0, 0), euler(-90, 70, 0), euler(-60, -120, 30)}) {
+        sim::left = {{-1, 3, 0}, turn}; sim::right = {{1, 3, 0}, turn};
+        Vec3 const way = normalized(rotate(turn, menu::kFingertip));
+        auto somethingAt = [](Vec3 at) { for (auto* o : live) if (!o->isText && o->visible && near(o->pose.pos, at, 0.01f)) return true; return false; };
+        for (bool left : {false, true}) {  // Swap Gun Hand too
+            if (left) pressMod("Swap Gun Hand");
+            Vec3 hit = (left ? sim::left : sim::right).pos + way * 10;
+            for (auto n : {"Fly Towards Gun [RG + RT]", "Platform Gun [RG + RT]", "Teleport Gun [RG + RT]", "Airstrike [RG + RT]", "Portal Gun [RG + RT / LT]", "Draw Gun [RG + RT]", "Rig Gun [RG + RT]"}) {
+                pressMod(n);
+                sim::in = left ? game::Input{.leftGrab = true} : game::Input{.rightGrab = true};
+                frames(2);
+                if (!somethingAt(hit)) { CHECK(!"aims somewhere else"); std::printf("  %s\n", n); }
+                clean();
+            }
+            if (left) pressMod("Swap Gun Hand");
+        }
+        pressMod("Hand Fly [RG]"); sim::in.rightGrab = true; frames(1);
+        Vec3 from = sim::pos; frames(20);
+        CHECK(length(sim::pos - from) > 0.5f && near(normalized(sim::pos - from), way, 0.01f));
+        clean();
+        pressMod("Laser Pointers"); frames(2);
+        CHECK(somethingAt(sim::left.pos + way * 10) && somethingAt(sim::right.pos + way * 10));
+        clean();
+        for (bool left : {false, true}) {  // both grapples pull you that way
+            pressMod(left ? "Left Grapple [LT]" : "Right Grapple [RT]"); sim::vel = {};
+            sim::in = left ? game::Input{.leftTrigger = 1} : game::Input{.rightTrigger = 1}; frames(3);
+            CHECK(length(sim::vel) > 0.1f && near(normalized(sim::vel), way, 0.02f) && somethingAt((left ? sim::left : sim::right).pos + way * 10));
+            clean();
+        }
+        pressMod("Throw Balls [A]"); sim::in.a = true; frames(1);
+        CHECK(somethingAt(sim::right.pos + way * 0.3f));
+        clean();
+    }
+    sim::left = leftBefore; sim::right = rightBefore; sim::pos = start;
+    clean();
+    CHECK(live.empty() && restored());
+}
+
 static void testEnabledTab() {
     clean();
     std::vector<char const*> const names{"Halo", "Crown", "Tail", "Wings", "Low Gravity", "Hand Cubes", "Fireflies", "Speed Boost", "Compass"};
@@ -1327,6 +1735,10 @@ int main() {
     testRig();
     testSound();
     testExtras();
+    testFifty();
+    testHands();
+    testNewSettings();
+    testPointing();
     testLook();
     testSearch();
     testEnabledTab();

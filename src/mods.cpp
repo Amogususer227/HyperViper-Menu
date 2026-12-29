@@ -31,6 +31,12 @@ constexpr float kGravity = 9.81f;
 constexpr Vec3 kUp{0, 1, 0};
 constexpr Quat kNoTurn{};
 
+// ---- Making a mod ----
+using K = Mod::Kind;
+Mod toggle(char const* n, Need need, void (*tick)(Frame&), void (*off)() = nullptr, void (*on)() = nullptr, int group = 0) {
+    return {n, K::Toggle, need, tick, on, off, group, nullptr, {}, false};
+}
+
 // ---- Choices ----
 int flySpeed = 1, boost = 1, armLength = 1, turnSpeed = 1;
 int platSize = 1, platShape = 0, platColor = 0, buildColor = 0, drawSize = 1;
@@ -199,7 +205,6 @@ void go(Frame& f, Vec3 to) {
 }
 template <int I> void saveSpot(Frame& f) { spots[I].set = true; spots[I].pos = f.pos; spots[I].marker.destroy(); }
 template <int I> void goSpot(Frame& f) { if (spots[I].set) go(f, spots[I].pos); }
-Object pointer;
 std::deque<std::pair<Vec3, double>> history;
 struct Hook { bool on = false; Vec3 at; std::array<Object, 12> rope; };
 std::array<Hook, 2> hooks;  // right, left
@@ -213,7 +218,7 @@ template <bool Left> void grapple(Frame& f) {
         return;
     }
     if (!h.on) {
-        auto hit = game::raycast(hand.pos, forward(hand.rot), 60);
+        auto hit = game::raycast(hand.pos, pointing(hand), 60);
         if (!hit) return;
         h.on = true;
         h.at = *hit;
@@ -226,23 +231,43 @@ template <bool Left> void grapple(Frame& f) {
 }
 template <bool Left> void dropHook() { for (auto& r : hooks[Left].rope) r.destroy(); hooks[Left].on = false; }
 
+}  // namespace
+
+GunHand gunHand(Frame const& f) {
+    bool left = menuSettings.gunLeft;
+    bool grip = menuSettings.gripless || (left ? f.in.leftGrab : f.in.rightGrab);
+    bool trigger = menuSettings.triggerless ? grip : (left ? f.in.leftTrigger : f.in.rightTrigger) > 0.5f;
+    return {left ? f.left : f.right, grip, trigger, (left ? f.in.rightTrigger : f.in.leftTrigger) > 0.5f};
+}
+
+namespace {
+
 // ---- Guns ----
-// Hold the right grip to aim and pull the right trigger to use it.
+// Hold the right grip to aim and pull the right trigger to use it. The gun settings can change both.
+Vec3 dotPlace(Frame& f, Object& dot, Vec3 last, Vec3 to) {
+    return menuSettings.smoothDot && dot.alive() ? last + (to - last) * std::min(1.0f, 12 * f.dt) : to;
+}
 struct Gun {
     Object dot;
-    bool held = false, clicked = false;
-    std::optional<Vec3> aim(Frame& f) {
-        bool trigger = f.in.rightTrigger > 0.5f;
-        clicked = trigger && !(f.was.rightTrigger > 0.5f);
-        held = trigger;
-        auto hit = f.in.rightGrab ? game::raycast(f.right.pos, forward(f.right.rot), 200) : std::nullopt;
+    bool held = false, clicked = false, other = false, otherClicked = false;
+    Pose hand;
+    Vec3 shown;
+    std::optional<Vec3> aim(Frame& f, float size = 0.12f, Color color = kColors[4]) {
+        auto now = gunHand(f);
+        clicked = now.trigger && !held;
+        otherClicked = now.other && !other;
+        held = now.trigger;
+        other = now.other;
+        hand = now.hand;
+        auto hit = now.grip ? game::raycast(hand.pos, pointing(hand), 200) : std::nullopt;
         if (!hit) { dot.destroy(); return hit; }
-        if (!dot.alive()) { dot.destroy(); dot = ball(0.12f, kColors[4]); }
-        dot.setPose({*hit, kNoTurn});
+        shown = dotPlace(f, dot, shown, *hit);
+        if (!dot.alive()) { dot.destroy(); dot = ball(size, color); }
+        dot.setPose({shown, kNoTurn});
         return hit;
     }
 };
-enum { kFlyGun, kStrikeGun, kPlatGun, kDrawGun, kPortalGun, kGuns };
+enum { kFlyGun, kTeleportGun, kStrikeGun, kPlatGun, kDrawGun, kPortalGun, kGuns };
 std::array<Gun, kGuns> guns;
 template <int I> void dropGun() { guns[I].dot.destroy(); }
 // Moves you so that your head ends up at `to`.
@@ -279,11 +304,11 @@ std::array<Portal, 2> portals;
 bool insidePortal = false;  // you have to step out before one works again
 void portalGun(Frame& f) {
     auto at = guns[kPortalGun].aim(f);
-    bool left = f.in.leftTrigger > 0.5f && !(f.was.leftTrigger > 0.5f);
+    bool left = guns[kPortalGun].otherClicked;
     if (at && (guns[kPortalGun].clicked || left)) {
         auto& p = portals[left];
         p.set = true;
-        p.at = *at - forward(f.right.rot) * 0.3f + kUp * 1.0f;
+        p.at = *at - pointing(guns[kPortalGun].hand) * 0.3f + kUp * 1.0f;
         insidePortal = true;
         for (auto& o : p.ring) if (!o.alive()) { o.destroy(); o = ball(0.12f, left ? kColors[0] : kColors[1]); }
     }
@@ -323,6 +348,220 @@ void wallWalk(Frame& f) {
     }
     if (!holding) wall = {};
     else if (length(wall) > 0) push(f, (kUp + wall) * kGravity);
+}
+
+Vec3 torso(Frame& f) { return f.head.pos - kUp * 0.35f; }
+
+// ---- Touching surfaces ----
+struct Contact { bool now[2]{}, before[2]{}; Vec3 normal[2]{kUp, kUp}; double at = -1; } contacts;  // right, left
+// What each hand touches in this frame and touched in the last, and which way that surface faces.
+Contact& contact(Frame& f) {
+    auto& c = contacts;
+    if (c.at == f.time) return c;
+    bool stale = f.time - c.at > 0.1;
+    c.at = f.time;
+    for (bool left : {false, true}) {
+        bool touching = game::touching(left);
+        c.before[left] = stale ? touching : c.now[left];
+        c.now[left] = touching;
+        if (!touching) continue;
+        Vec3 reach = (left ? f.left : f.right).pos - f.head.pos, normal = kUp;
+        c.normal[left] = game::raycast(f.head.pos, normalized(reach), length(reach) + 0.25f, &normal) ? normal : kUp;
+    }
+    return c;
+}
+
+// Moves you a little further each time a hand pushes off, without changing your speed.
+int pullPower = 0;
+constexpr float kPulls[]{0.05f, 0.1f, 0.2f, 0.4f};
+void pull(Frame& f) {
+    auto& c = contact(f);
+    for (bool left : {false, true}) {
+        if (!(left ? f.in.leftGrab : f.in.rightGrab) || c.now[left] || !c.before[left]) continue;
+        Vec3 speed{f.vel.x, 0, f.vel.z}, along = normalized(speed - c.normal[left] * dot(speed, c.normal[left]));
+        float fastest = game::has(Need::Jump) ? std::max(game::tune(Tune::MaxJumpSpeed), 1.0f) : 6.5f;
+        float step = length(speed) / fastest * kPulls[pullPower] * 5;
+        // Not into a wall
+        if (auto hit = game::raycast(f.head.pos, along, step + 0.3f)) step = std::max(0.0f, length(*hit - f.head.pos) - 0.3f);
+        f.pos = f.pos + along * step;
+    }
+}
+
+bool alongWall = false, wallTrigger = false;
+Vec3 wallSide;
+void wallHelper(Frame& f) {
+    auto& c = contact(f);
+    bool touching = c.now[0] || c.now[1], released = !touching && (c.before[0] || c.before[1]);
+    bool trigger = f.in.leftTrigger > 0.5f || f.in.rightTrigger > 0.5f;
+    if (touching) wallSide = c.normal[c.now[1]];
+    if (released && f.in.rightGrab) alongWall = true;
+    else if (touching || !f.in.rightGrab) alongWall = false;
+    bool boosted = trigger && (released || !wallTrigger);
+    wallTrigger = trigger;
+    if (!alongWall) return;
+    if (float away = dot(f.vel, wallSide); away > 0) f.vel = f.vel - wallSide * away;
+    if (boosted && f.vel.y > 0) f.vel.y = std::max(f.vel.y, std::min(f.vel.y * 1.5f, 8.0f));
+}
+
+void barkFly(Frame& f) {
+    Vec3 want = flat(right(f.head.rot)) * f.in.leftStick.x + kUp * f.in.rightStick.y + flat(forward(f.head.rot)) * f.in.leftStick.y;
+    f.vel = f.vel + (want * fly() - f.vel) * (1 - std::exp(-10 * f.dt));
+    push(f, kUp * kGravity);
+}
+
+void stickyDrive(Frame& f) {
+    Vec2 s = f.in.leftStick;
+    Vec3 way = flat(forward(f.head.rot)) * s.y + flat(right(f.head.rot)) * s.x;
+    if (length(way) < 0.1f) return;
+    Vec3 step = way * (fly() * f.dt);
+    f.vel = {};
+    if (game::raycast(f.head.pos, normalized(step), length(step) + 0.3f)) return;  // a wall
+    if (auto ground = game::raycast(f.head.pos + step, kUp * -1, 50)) f.pos = f.pos + (*ground + kUp * 0.75f - f.head.pos);
+}
+
+struct { bool on = false; double until = 0; Vec3 vel; } jump;
+void longJump(Frame& f) {
+    if (!f.in.a) { jump.on = false; return; }
+    if (!jump.on) jump = {true, f.time + 0.5, f.vel};
+    if (f.time < jump.until) f.vel = jump.vel;
+    Vec3 step = Vec3{jump.vel.x, 0, jump.vel.z} * (0.6f * f.dt);
+    if (!game::raycast(f.head.pos, normalized(step), length(step) + 0.3f)) f.pos = f.pos + step;
+}
+
+Object bomb, checkpoint;
+Vec3 bombAt, checkpointAt;
+void c4(Frame& f) {
+    if (f.in.rightGrab) {
+        if (!bomb.alive()) { bomb.destroy(); bomb = ball(0.2f, kColors[2]); }
+        bombAt = f.right.pos;
+        bomb.setPose({bombAt, kNoTurn});
+    }
+    if (!bomb.alive() || !f.pressed(&In::a)) return;
+    f.vel = f.vel + normalized(torso(f) - bombAt) * 25;
+    bomb.destroy();
+}
+void placeCheckpoint(Frame& f) {
+    if (f.in.rightGrab) {
+        if (!checkpoint.alive()) { checkpoint.destroy(); checkpoint = ball(0.2f, kColors[3]); }
+        checkpointAt = f.right.pos;
+        checkpoint.setPose({checkpointAt, kNoTurn});
+    }
+    if (checkpoint.alive() && f.pressed(&In::a)) goHead(f, checkpointAt);
+}
+struct Flagged { Object ball; Vec3 at; };
+std::deque<Flagged> flags;
+int flagPicked = 0;
+void manyCheckpoints(Frame& f) {
+    if (f.pressed(&In::rightGrab)) {
+        if (flags.size() >= 12) { flags.front().ball.destroy(); flags.pop_front(); }
+        flags.push_back({ball(0.2f, kColors[3]), f.right.pos});
+        flags.back().ball.setPose({f.right.pos, kNoTurn});
+        flagPicked = static_cast<int>(flags.size()) - 1;
+    }
+    if (flags.empty()) return;
+    int count = static_cast<int>(flags.size());
+    float x = f.in.leftStick.x, before = f.was.leftStick.x;
+    if (std::fabs(x) > 0.6f && std::fabs(before) <= 0.6f) flagPicked = (flagPicked + (x > 0 ? 1 : -1) + count) % count;
+    flagPicked = std::min(flagPicked, count - 1);
+    for (int i = 0; i < count; i++) flags[static_cast<size_t>(i)].ball.setColor(kColors[i == flagPicked ? 0 : 3]);
+    if (f.pressed(&In::a)) goHead(f, Vec3(flags[static_cast<size_t>(flagPicked)].at));
+}
+Pool dropped{12, 0};
+void dropPlatform(Frame& f) {
+    static Every ready;
+    if (!f.pressed(&In::a) || !ready(0.4)) return;
+    auto o = cube({1.5f, 0.1f, 1.5f}, platformColor(), true);
+    o.setPose({f.head.pos - kUp * 1.05f, kNoTurn});
+    dropped.add(std::move(o));
+}
+
+// ---- Moving your hands ----
+// Changes where the game thinks your hands are, just before it moves you. Put back straight after.
+struct Hands {
+    Vec3 at[2], speed[2];  // right, left. The speed is compared to your head.
+    Pose head;
+    game::Input in;
+    double time;
+    float dt;
+    Vec3 body() const { return head.pos - kUp * 0.35f; }
+};
+using HandStep = void (*)(Hands&);
+std::vector<HandStep> handSteps;
+struct { bool on[2]{}; Vec3 at[2], vel[2]; } thrown, flicked, frozen;
+template <HandStep Run> void handsOn() { thrown = {}; flicked = {}; frozen = {}; handSteps.push_back(Run); }
+template <HandStep Run> void handsOff() { std::erase(handSteps, Run); }
+template <HandStep Run> Mod handMod(char const* name, int group = 0) {
+    // The tick does nothing: the work is done before the game moves you
+    return toggle(name, Need::Hands, nullptr, handsOff<Run>, handsOn<Run>, group);
+}
+float turned(Hands& h, double speed) { return static_cast<float>(std::fmod(h.time * speed, 2 * static_cast<double>(kPi))); }
+template <int Sideways, int Upwards> void stretch(Hands& h) {
+    float longer = kArms[armLength];
+    for (auto& p : h.at) {
+        Vec3 d = p - h.head.pos;
+        float s = Sideways ? longer : 1;
+        p = h.head.pos + Vec3{d.x * s, d.y * (Upwards ? longer : 1), d.z * s};
+    }
+}
+void autoWalk(Hands& h) {
+    Vec2 s = h.in.leftStick;
+    if (std::fabs(s.x) < 0.05f && std::fabs(s.y) < 0.05f) return;
+    Vec3 ahead = flat(forward(h.head.rot)), side = flat(right(h.head.rot));
+    float a = turned(h, 9);
+    for (bool left : {false, true}) {
+        float swing = std::sin(a) * (left ? 0.45f : -0.45f), lift = std::cos(a) * (left ? 0.2f : -0.2f);
+        h.at[left] = h.body() + ahead * (swing * s.y) + side * (swing * s.x + (left ? -0.2f : 0.2f)) + kUp * (lift - 0.3f);
+    }
+}
+void funnyRun(Hands& h) {
+    if (!h.in.rightGrab) return;
+    Vec3 ahead = flat(forward(h.head.rot)), side = flat(right(h.head.rot));
+    for (bool left : {false, true}) {
+        float a = turned(h, 30) + (left ? kPi : 0);
+        h.at[left] = h.head.pos + ahead * (std::cos(a) / 10) + side * (left ? -0.05f : 0.05f) - kUp * (0.5f + std::sin(a) / 7);
+    }
+}
+template <bool Both> void climb(Hands& h) {
+    if (!h.in.rightGrab) return;
+    float a = turned(h, 24), wide = 0.4f + std::cos(a) * 0.4f;
+    for (bool left : {false, true}) {
+        if (left && !Both) continue;
+        h.at[left] = h.head.pos + right(h.head.rot) * (left ? -wide : wide) + rotate(h.head.rot, {0, std::sin(a) * 0.6f, 0.75f});
+    }
+}
+void flickJump(Hands& h) { if (h.in.a) h.at[0] = h.at[0] - kUp * 1.5f; }
+void flipHands(Hands& h) { std::swap(h.at[0], h.at[1]); }
+template <bool Left> void freezeHand(Hands& h) {  // stays where it was compared to your head
+    if (!frozen.on[Left]) { frozen.on[Left] = true; frozen.at[Left] = h.at[Left] - h.head.pos; }
+    h.at[Left] = h.head.pos + frozen.at[Left];
+}
+void throwHands(Hands& h) {
+    for (bool left : {false, true}) {
+        if (!(left ? h.in.x : h.in.a)) { thrown.on[left] = false; continue; }
+        if (!thrown.on[left]) { thrown.on[left] = true; thrown.at[left] = h.at[left]; thrown.vel[left] = h.speed[left]; }
+        thrown.vel[left] = thrown.vel[left] - kUp * (kGravity * h.dt);
+        thrown.at[left] = thrown.at[left] + thrown.vel[left] * h.dt;
+        h.at[left] = thrown.at[left];
+    }
+}
+void flickHands(Hands& h) {  // like a controller that lost tracking: it flies on the way it was going
+    for (bool left : {false, true}) {
+        if (!(left ? h.in.x : h.in.a)) { flicked.on[left] = false; continue; }
+        if (!flicked.on[left]) { flicked.on[left] = true; flicked.at[left] = h.at[left] - h.head.pos; flicked.vel[left] = h.speed[left]; }
+        flicked.at[left] = flicked.at[left] + flicked.vel[left] * h.dt;
+        h.at[left] = h.head.pos + flicked.at[left];
+    }
+}
+void stickArms(Hands& h) {
+    for (bool left : {false, true})
+        if (auto hand = game::hand(left)) h.at[left] = h.at[left] + forward(hand->rot) * (kArms[armLength] - 1);
+}
+int timerSpeed = 3;
+constexpr float kTimers[]{0.1f, 0.5f, 0.75f, 1.25f, 1.5f, 2};
+float extended = 0;
+void extenders(Frame& f) {
+    extended = std::clamp(extended + (f.in.rightTrigger > 0.5f ? -f.dt : f.dt), 0.0f, 1.0f);
+    game::setArmLength(1 + (kArms[armLength] - 1) * extended);
 }
 
 // Where you'd land if you let go now
@@ -367,7 +606,6 @@ void draw(Frame& f, Color c) {
 bool rainbowTrails = false;
 float seconds() { return static_cast<float>(clock_); }
 Vec3 around(float angle, float radius, float y) { return {std::cos(angle) * radius, y, std::sin(angle) * radius}; }
-Vec3 torso(Frame& f) { return f.head.pos - kUp * 0.35f; }
 template <bool Left> void trail(Frame& f) {
     static Every ready;
     if (!ready(0.04)) return;
@@ -483,10 +721,6 @@ void enabledList(Frame& f) {
 }
 
 // ---- The list ----
-using K = Mod::Kind;
-Mod toggle(char const* n, Need need, void (*tick)(Frame&), void (*off)() = nullptr, void (*on)() = nullptr, int group = 0) {
-    return {n, K::Toggle, need, tick, on, off, group, nullptr, {}, false};
-}
 Mod action(char const* n, Need need, void (*run)(Frame&)) { return {n, K::Action, need, run, nullptr, nullptr, 0, nullptr, {}, false}; }
 Mod choice(char const* n, int* v, std::vector<char const*> o, Need need = Need::None, void (*run)(Frame&) = nullptr) {
     return {n, K::Choice, need, run, nullptr, nullptr, 0, v, std::move(o), false};
@@ -494,7 +728,7 @@ Mod choice(char const* n, int* v, std::vector<char const*> o, Need need = Need::
 template <bool* Flag> Mod flag(char const* n, Need need = Need::None, int group = 0) {
     return toggle(n, need, nullptr, clearFlag<Flag>, setFlag<Flag>, group);
 }
-enum Group { kNoGroup, kGravityGroup, kTime, kSlide, kRain, kFog, kSound, kTurn, kHands, kCap, kCase };
+enum Group { kNoGroup, kGravityGroup, kTime, kSlide, kRain, kFog, kSound, kTurn, kHands, kCap, kCase, kScale, kStretch, kAutoHands };
 
 std::vector<Category> build() {
     std::vector<Category> all;
@@ -507,7 +741,7 @@ std::vector<Category> build() {
             if (std::fabs(s.x) < 0.3f && std::fabs(s.y) < 0.3f) return;
             glide(f, forward(f.head.rot) * s.y + right(f.head.rot) * s.x, fly());
         }),
-        toggle("Hand Fly [RG]", Need::Move, [](Frame& f) { if (f.in.rightGrab) glide(f, forward(f.right.rot), fly()); }),
+        toggle("Hand Fly [RG]", Need::Move, [](Frame& f) { if (f.in.rightGrab) glide(f, pointing(f.right), fly()); }),
         toggle("Superman [Both Grips]", Need::Move, [](Frame& f) {
             Vec3 d = (f.left.pos + f.right.pos) * 0.5f - f.head.pos;
             if (f.in.leftGrab && f.in.rightGrab) glide(f, normalized(d), fly() * 1.5f);
@@ -548,6 +782,13 @@ std::vector<Category> build() {
             noclipWanted = true;
             glide(f, forward(f.head.rot), fly());
         }),
+        toggle("Dash Fly [A]", Need::Move, [](Frame& f) { if (f.in.a) f.vel = forward(f.head.rot) * 8; }),
+        toggle("Bark Fly [Sticks]", Need::Move, barkFly),
+        toggle("Slingshot Bark Fly [Sticks]", Need::Move, [](Frame& f) {
+            for (float v : {f.in.leftStick.x, f.in.leftStick.y, f.in.rightStick.x, f.in.rightStick.y})
+                if (std::fabs(v) > 0.3f) return barkFly(f);
+        }),
+        toggle("Zero Gravity Slingshot Fly [A]", Need::Move, [](Frame& f) { if (f.in.a) push(f, kUp * kGravity + forward(f.head.rot) * fly()); }),
         choice("Fly Speed", &flySpeed, {"Slow", "Normal", "Fast", "Insane"}),
     }});
 
@@ -631,6 +872,20 @@ std::vector<Category> build() {
             before = f.vel;
         }),
         toggle("Anchor Movement [LG]", Need::Move, [](Frame& f) { if (f.in.leftGrab) f.vel = kUp * (kGravity * f.dt); }),
+        toggle("Pull Mod [Grips]", Need::Touch, pull),
+        choice("Pull Mod Power", &pullPower, {"Normal", "Medium", "Strong", "Powerful"}),
+        toggle("Dash Left [A]", Need::Move, [](Frame& f) { if (f.pressed(&In::a)) f.vel = f.vel - right(f.head.rot) * fly(); }),
+        toggle("Dash Right [A]", Need::Move, [](Frame& f) { if (f.pressed(&In::a)) f.vel = f.vel + right(f.head.rot) * fly(); }),
+        toggle("Noclip Dash [A]", Need::Noclip, [](Frame& f) {
+            if (!f.in.a) return;
+            noclipWanted = true;
+            push(f, forward(f.head.rot) * 12);
+        }),
+        toggle("Sticky Drive [LS]", Need::Raycast, stickyDrive),
+        toggle("Long Jump [A]", Need::Move, longJump, [] { jump.on = false; }),
+        toggle("Ground Helper [RG]", Need::Move, [](Frame& f) { if (f.in.rightGrab) f.vel.y = std::min(f.vel.y, 0.0f); }),
+        toggle("Timer", Need::TimeScale, [](Frame&) { game::setTimeScale(kTimers[timerSpeed]); }, [] { game::setTimeScale(1); }, nullptr, kTime),
+        choice("Timer Speed", &timerSpeed, {"0.1x", "0.5x", "0.75x", "1.25x", "1.5x", "2x"}),
         toggle("Freeze Movement", Need::Freeze, [](Frame&) { game::setFrozen(true); }, [] { game::setFrozen(false); }),
     }});
 
@@ -666,7 +921,8 @@ std::vector<Category> build() {
             auto at = guns[kPlatGun].aim(f);
             if (!at || !guns[kPlatGun].held || !ready(0.1)) return;
             auto o = cube({0.6f, 0.05f, 0.6f}, platformColor(), true);
-            o.setPose({*at, yaw(yawOf(f.right.rot))});
+            Vec3 way = pointing(guns[kPlatGun].hand);
+            o.setPose({*at, yaw(std::atan2(way.x, way.z))});
             shots.add(std::move(o));
         }, [] { dropGun<kPlatGun>(); shots.clear(); }),
         choice("Platform Size", &platSize, {"Small", "Normal", "Long", "Huge"}),
@@ -679,6 +935,7 @@ std::vector<Category> build() {
             if (!underfoot.alive()) { underfoot.destroy(); underfoot = cube({2, 0.05f, 2}, kColors[platColor], true); y = at.y; }
             underfoot.setPose({{at.x, y, at.z}, kNoTurn});
         }, [] { underfoot.destroy(); }),
+        toggle("Drop Platform [A]", Need::None, dropPlatform, [] { dropped.clear(); }),
         toggle("Ice Trail [Grips]", Need::None, [](Frame& f) {
             static Every ready;
             if (!(f.in.leftGrab || f.in.rightGrab) || !ready(0.05)) return;
@@ -700,15 +957,10 @@ std::vector<Category> build() {
 
     all.push_back({"Teleport", {
         toggle("Teleport Gun [RG + RT]", Need::Raycast, [](Frame& f) {
-            static bool was = false;
-            bool fire = f.in.rightTrigger > 0.5f;
-            auto hit = f.in.rightGrab ? game::raycast(f.right.pos, forward(f.right.rot), 200) : std::nullopt;
-            if (!hit) { pointer.destroy(); was = fire; return; }
-            if (!pointer.alive()) { pointer.destroy(); pointer = ball(0.2f, kColors[0]); }
-            pointer.setPose({*hit, kNoTurn});
-            if (fire && !was) go(f, f.pos + (*hit - forward(f.right.rot) * 0.4f + kUp * 0.6f - f.head.pos));
-            was = fire;
-        }, [] { pointer.destroy(); }),
+            auto& gun = guns[kTeleportGun];
+            auto hit = gun.aim(f, 0.2f, kColors[0]);
+            if (hit && gun.clicked) goHead(f, *hit - pointing(gun.hand) * 0.4f + kUp * 0.6f);
+        }, dropGun<kTeleportGun>),
         toggle("Airstrike [RG + RT]", Need::Raycast, [](Frame& f) {
             auto at = guns[kStrikeGun].aim(f);
             if (!at || !guns[kStrikeGun].clicked) return;
@@ -717,6 +969,9 @@ std::vector<Category> build() {
         }, dropGun<kStrikeGun>),
         toggle("Ender Pearl [Throw with LG]", Need::Raycast, enderPearl, [] { pearl.ball.destroy(); pearl = {}; }),
         toggle("Portal Gun [RG + RT / LT]", Need::Raycast, portalGun, dropPortals),
+        toggle("Checkpoint [RG / A]", Need::Move, placeCheckpoint, [] { checkpoint.destroy(); }),
+        toggle("Advanced Checkpoints [RG / LS / A]", Need::Move, manyCheckpoints, [] { for (auto& c : flags) c.ball.destroy(); flags.clear(); flagPicked = 0; }),
+        toggle("C4 [RG / A]", Need::Move, c4, [] { bomb.destroy(); }),
         action("Teleport Up", Need::Move, [](Frame& f) { go(f, f.pos + kUp * 10); }),
         action("Teleport Down", Need::Move, [](Frame& f) { go(f, f.pos - kUp * 10); }),
         toggle("Right Grapple [RT]", Need::Raycast, grapple<false>, dropHook<false>),
@@ -783,8 +1038,8 @@ std::vector<Category> build() {
         toggle("Throw Balls [A]", Need::Physics, [](Frame& f) {
             if (!f.pressed(&In::a)) return;
             auto o = ball(0.18f, kColors[buildColor], true);
-            o.setPose({f.right.pos + forward(f.right.rot) * 0.3f, kNoTurn});
-            o.addPhysics(forward(f.right.rot) * 12);
+            o.setPose({f.right.pos + pointing(f.right) * 0.3f, kNoTurn});
+            o.addPhysics(pointing(f.right) * 12);
             leftovers.add(std::move(o));
         }),
         toggle("Air Draw [RT]", Need::None, [](Frame& f) { draw(f, kColors[buildColor]); }),
@@ -869,8 +1124,8 @@ std::vector<Category> build() {
             sparks.add(std::move(o));
         }, [] { sparks.clear(); }),
         toggle("Laser Pointers", Need::None, [](Frame& f) {
-            lasers.ensure([](size_t) { return cube({0.006f, 0.006f, 20}, {1, 0.1f, 0.1f}); });
-            for (size_t i = 0; i < 2; i++) lasers.items[i].setPose((i ? f.left : f.right) * Pose{{0, 0, 10}, kNoTurn});
+            lasers.ensure([](size_t) { return cube({0.006f, 20, 0.006f}, {1, 0.1f, 0.1f}); });
+            for (size_t i = 0; i < 2; i++) lasers.items[i].setPose((i ? f.left : f.right) * Pose{{0, -10, 0}, kNoTurn});
         }, [] { lasers.clear(); }),
         toggle("Jump Trajectory", Need::Raycast, trajectory, [] { for (auto& o : path) o.destroy(); }),
         toggle("Disco Floor", Need::None, [](Frame& f) {
@@ -912,13 +1167,38 @@ std::vector<Category> build() {
         choice("Turn Speed", &turnSpeed, {"Slow", "Normal", "Fast"}),
         toggle("Quick 180 [RS Down]", Need::Turn, [](Frame& f) { if (f.in.rightStick.y < -0.8f && f.was.rightStick.y >= -0.8f) game::turn(180); }),
         toggle("Spin", Need::Turn, [](Frame& f) { game::turn(180 * f.dt); }, nullptr, nullptr, kTurn),
-        toggle("Long Arms", Need::Arms, [](Frame&) { game::setArmLength(kArms[armLength]); }, [] { game::setArmLength(1); }),
+        toggle("Long Arms", Need::Arms, [](Frame&) { game::setArmLength(kArms[armLength]); }, [] { game::setArmLength(1); }, nullptr, kScale),
         choice("Arm Length", &armLength, {"Slightly Long", "Long", "Very Long", "Huge"}),
+        toggle("Extenders [RT]", Need::Arms, extenders, [] { game::setArmLength(1); }, [] { extended = 0; }, kScale),
+        handMod<stickArms>("Stick Long Arms", kStretch), handMod<stretch<1, 1>>("Multiplied Long Arms", kStretch),
+        handMod<stretch<0, 1>>("Vertical Long Arms", kStretch), handMod<stretch<1, 0>>("Horizontal Long Arms", kStretch),
         flag<&slideControl>("Slide Control", Need::Slide),
         flag<&slippery>("Slippery Hands", Need::Slide, kSlide),
         flag<&grippy>("Grippy Hands", Need::Slide, kSlide),
         toggle("Noclip [RT]", Need::Noclip, [](Frame& f) { if (f.in.rightTrigger > 0.5f) noclipWanted = true; }),
         toggle("Wall Walk [Grips]", Need::Raycast, wallWalk),
+        toggle("Legitimate Wall Walk [Grips]", Need::Touch, [](Frame& f) {
+            auto& c = contact(f);
+            for (bool left : {false, true}) {
+                Vec3 normal;
+                if ((left ? f.in.leftGrab : f.in.rightGrab) && game::raycast((left ? f.left : f.right).pos, c.normal[left] * -1, 0.2f, &normal))
+                    push(f, normal * -2);
+            }
+        }),
+        toggle("Wall Helper [RG]", Need::Touch, wallHelper, [] { alongWall = wallTrigger = false; }),
+        toggle("Play Space Drag [Grips]", Need::Move, [](Frame& f) {
+            static Vec3 last[2];
+            for (bool left : {false, true}) {
+                Vec3 reach = (left ? f.left : f.right).pos - f.head.pos;
+                if (left ? f.in.leftGrab && f.was.leftGrab : f.in.rightGrab && f.was.rightGrab) f.vel = f.vel - (reach - last[left]) * 10;
+                last[left] = reach;
+            }
+        }),
+        handMod<autoWalk>("Auto Walk [LS]", kAutoHands), handMod<funnyRun>("Auto Funny Run [RG]", kAutoHands),
+        handMod<climb<true>>("Auto Pinch Climb [RG]", kAutoHands), handMod<climb<false>>("Auto Elevator Climb [RG]", kAutoHands),
+        handMod<flickJump>("Flick Jump [A]"), handMod<throwHands>("Throw Controllers [X / A]", kAutoHands),
+        handMod<flickHands>("Controller Flick [X / A]", kAutoHands), handMod<flipHands>("Flip Hands"),
+        handMod<freezeHand<true>>("Freeze Left Hand"), handMod<freezeHand<false>>("Freeze Right Hand"),
         toggle("Lock Height", Need::Move, [](Frame& f) { f.vel.y = kGravity * f.dt; }),
         toggle("Clockwise Rotating Playspace", Need::Turn, [](Frame& f) { game::turn(40 * f.dt); }, nullptr, nullptr, kTurn),
         toggle("Counter Clockwise Rotating Playspace", Need::Turn, [](Frame& f) { game::turn(-40 * f.dt); }, nullptr, nullptr, kTurn),
@@ -974,6 +1254,17 @@ std::vector<Category> build() {
         flag<&menuSettings.hidePages>("Disable Page Number"),
         flag<&menuSettings.hideTitle>("Disable Menu Title"),
         flag<&menuSettings.hideLeave>("Disable Disconnect Button"),
+        flag<&menuSettings.hideSearch>("Disable Search Button"),
+        flag<&menuSettings.hideReturn>("Disable Return Button"),
+        flag<&menuSettings.alphabetical>("Alphabetize Menu"),
+        flag<&menuSettings.slowFade>("Slow Gradient Fade"),
+        flag<&menuSettings.flipFade>("Flip Gradients"),
+        flag<&menuSettings.swapColors>("Swap Button Colors"),
+        flag<&menuSettings.slowFps>("Slow FPS Counter"),
+        flag<&menuSettings.gripless>("Gripless Guns"),
+        flag<&menuSettings.triggerless>("Triggerless Guns"),
+        flag<&menuSettings.gunLeft>("Swap Gun Hand"),
+        flag<&menuSettings.smoothDot>("Smooth Gun Pointer"),
         toggle("Hide Enabled Mods List", Need::None, nullptr, [] { menuSettings.showList = true; }, [] { menuSettings.showList = false; }),
         toggle("Hide FPS", Need::None, nullptr, [] { menuSettings.showFps = true; }, [] { menuSettings.showFps = false; }),
     }, true});
@@ -1049,7 +1340,7 @@ void restoreMovement() {
     changed.clear();
 }
 
-bool predictionsOn() { return predictions || picoHands; }
+bool predictionsOn() { return predictions || picoHands || !handSteps.empty(); }
 
 namespace {
 struct TrackedHand { Vec3 last, velocity, offset; };
@@ -1062,7 +1353,11 @@ void predictHands(double now) {
     bool fresh = before < 0 || dt > 0.2f;  // just switched on, or the game paused
     before = now;
     auto head = game::head();
-    if (!head || dt <= 0) return;
+    auto in = game::input();
+    if (!head || !in || dt <= 0) return;
+    Hands all{{}, {}, *head, *in, now, std::min(dt, 0.05f)};
+    Vec3 real[2];
+    bool found[2]{};
     for (bool left : {false, true}) {
         auto at = game::controller(left);
         if (!at) continue;
@@ -1073,10 +1368,18 @@ void predictHands(double now) {
         h.last = reach;
         // Pico 4 Physics is an imitation: Pico's tracking is known for hands that lead a swing and
         // glide past the point where you stop. The slower average above gives that glide.
-        Vec3 ahead = h.velocity * (picoHands ? 0.035f : kPredictions[predictionAmount]);
+        Vec3 ahead = h.velocity * (picoHands ? 0.035f : predictions ? kPredictions[predictionAmount] : 0);
         if (float n = length(ahead); n > 1) ahead = ahead * (1 / n);
-        h.offset = ahead;
-        game::setController(left, *at + ahead);
+        found[left] = true;
+        real[left] = *at;
+        all.at[left] = *at + ahead;
+        all.speed[left] = h.velocity;
+    }
+    if (found[0] && found[1]) for (auto step : handSteps) step(all);
+    for (bool left : {false, true}) {
+        if (!found[left]) continue;
+        trackedHands[left].offset = all.at[left] - real[left];
+        game::setController(left, all.at[left]);
     }
 }
 
@@ -1118,7 +1421,7 @@ void pauseMods() {
     for (auto& c : categories())
         if (!c.alwaysAllowed)
             for (auto& m : c.mods) setRunning(m, false);
-    for (auto* p : {&ice, &leftovers, &builds, &drawing, &trails, &crumbs, &sparks, &floors, &shots}) p->clear();
+    for (auto* p : {&ice, &leftovers, &builds, &drawing, &trails, &crumbs, &sparks, &floors, &shots, &dropped}) p->clear();
     game::setCollisions(true);
     hudText.destroy();
     listText.destroy();

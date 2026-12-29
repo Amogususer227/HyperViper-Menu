@@ -38,6 +38,18 @@ bool active = false;
 
 // The main list is the Enabled tab, then the categories.
 constexpr int kEnabledTab = 0;
+bool before(std::string const& a, std::string const& b) {
+    return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](unsigned char x, unsigned char y) { return std::tolower(x) < std::tolower(y); });
+}
+int categoryAt(int item) {  // which category a row of the main list is; Alphabetize Menu changes the order
+    if (item == kEnabledTab || !menuSettings.alphabetical) return item;
+    std::vector<int> order;
+    for (int i = 1; i <= static_cast<int>(categories().size()); i++) order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [](int a, int b) {
+        return before(categories()[static_cast<size_t>(a - 1)].name, categories()[static_cast<size_t>(b - 1)].name);
+    });
+    return order[static_cast<size_t>(item - 1)];
+}
 Category& openCategory() { return categories()[static_cast<size_t>(nav.category - 1)]; }
 std::vector<Mod*> enabledMods() {
     std::vector<Mod*> list;
@@ -53,6 +65,7 @@ std::vector<Mod*> openMods() {
     if (nav.category == kEnabledTab) return enabledMods();
     std::vector<Mod*> list;
     for (auto& m : openCategory().mods) list.push_back(&m);
+    if (menuSettings.alphabetical) std::stable_sort(list.begin(), list.end(), [](Mod* a, Mod* b) { return before(a->name, b->name); });
     return list;
 }
 std::string plain(std::string const& name) {  // only letters and digits, so "wallwalk" finds "Wall Walk [Grips]"
@@ -86,7 +99,7 @@ int itemAt(int row) { return openPage() * rowsShown() + row - firstRow(); }
 bool onMain() { return !searching && nav.category < 0; }
 std::string mainRow(int item) {
     if (item == kEnabledTab) return "Enabled (" + std::to_string(enabledMods().size()) + ")";
-    return categories()[static_cast<size_t>(item - 1)].name;
+    return categories()[static_cast<size_t>(categoryAt(item) - 1)].name;
 }
 int itemCount() {
     return static_cast<int>(onMain() ? categories().size() + 1 : openMods().size());
@@ -173,6 +186,8 @@ private:
 // The panel fades back and forth, about every 3 seconds, and the fade flows down it. 0 = top, 1 = bottom.
 Color panelColor(double now, float level) {
     auto const& theme = menu::kThemes[static_cast<size_t>(menuSettings.theme)];
+    if (menuSettings.slowFade) now /= 3;
+    if (menuSettings.flipFade) level = 1 - level;
     if (menuSettings.rainbow) return rainbow(static_cast<float>(now) * 0.15f - level * 0.3f);
     return lerp(theme.panelA, theme.panelB, 0.5f + 0.5f * static_cast<float>(std::sin(now * 2 - level * 1.6)));
 }
@@ -311,7 +326,7 @@ public:
             blink_ = blink;
         }
         dirty = false;
-        if (now - statusAt_ > 0.5) {
+        if (now - statusAt_ > (menuSettings.slowFps ? 3 : 0.5)) {
             statusAt_ = now;
             std::string s = lobbyText(lobby);
             if (menuSettings.showFps) s = "FPS: " + std::to_string(static_cast<int>(fps + 0.5f)) + "   " + s;
@@ -392,7 +407,6 @@ private:
         pointers_[1].setVisible(searching && !menuSettings.hidePointer);
         lens_.setColor(theme.text);
         handle_.setColor(theme.text);
-        glass_.setColor(searching ? theme.on : theme.off);
         if (searching) set(0, true, "", lerp(theme.off, {0, 0, 0, 1}, 0.55f), theme.text);
         for (int i = firstRow(); i < menu::kRows; i++) {
             int item = itemAt(i);
@@ -412,11 +426,18 @@ private:
             dots_[idx(i)].setVisible(mod.kind == Mod::Toggle);
             dots_[idx(i)].setColor(mod.enabled ? theme.text : lerp(theme.off, {0, 0, 0, 1}, 0.55f));
         }
-        set(menu::kPrevious, true, "<", theme.off, theme.text);
-        set(menu::kNext, true, ">", theme.off, theme.text);
-        set(menu::kLeave, game::has(game::Need::Leave) && !menuSettings.hideLeave, "Disconnect", theme.off, theme.text);
-        set(menu::kBack, !main, "Return", theme.off, theme.text);
-        set(menu::kSearch, true, "", searching ? theme.on : theme.off, theme.text);
+        Color side = menuSettings.swapColors ? theme.on : theme.off;
+        set(menu::kPrevious, true, "<", side, theme.text);
+        set(menu::kNext, true, ">", side, theme.text);
+        set(menu::kLeave, game::has(game::Need::Leave) && !menuSettings.hideLeave, "Disconnect", side, theme.text);
+        set(menu::kBack, !main && (searching || !menuSettings.hideReturn), "Return", side, theme.text);
+        Color lens = searching != menuSettings.swapColors ? theme.on : theme.off;
+        bool search = searching || !menuSettings.hideSearch;
+        set(menu::kSearch, search, "", lens, theme.text);
+        glass_.setColor(lens);
+        lens_.setVisible(search);
+        glass_.setVisible(search);
+        handle_.setVisible(search);
         statusAt_ = -1;
     }
 
@@ -490,15 +511,16 @@ void onButton(int button, bool left, Frame& f) {
     if (button == menu::kPrevious || button == menu::kNext) {
         int by = button == menu::kNext ? 1 : -1, pages = menu::Navigator::pages(itemCount(), rowsShown());
         openPage() = (openPage() + by + pages) % pages;
-    } else if (button == menu::kSearch) search(!searching, f);
+    } else if (button == menu::kSearch && !searching && menuSettings.hideSearch) return;
+    else if (button == menu::kSearch) search(!searching, f);
     else if (button == menu::kBack && searching) search(false, f);
     else if (button == menu::kLeave) { if (!game::has(game::Need::Leave) || menuSettings.hideLeave) return; game::leaveLobby(); }
-    else if (button == menu::kBack) { if (nav.category < 0) return; nav.back(); }
+    else if (button == menu::kBack) { if (nav.category < 0 || menuSettings.hideReturn) return; nav.back(); }
     else {
         int item = itemAt(button);
         if (item < 0 || button < firstRow() || item >= itemCount()) return;
         if (onMain()) {
-            nav.open(item);
+            nav.open(categoryAt(item));
         } else {
             if (!pressMod(*openMods()[static_cast<size_t>(item)], f)) return;
             // Switching one off in the Enabled tab takes it out of the list, which can empty the last page
@@ -520,6 +542,7 @@ void updateMenu(Frame& f) {
     if (!menuOpen) {
         for (auto& finger : fingers) finger.press(-1, f.time);
         if (view.open()) view.close();
+        if (menuSettings.hideReturn) nav.back();  // without the button, opening the menu again is the way back
         return;
     }
     if (!view.open()) view.build();

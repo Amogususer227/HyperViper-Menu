@@ -111,8 +111,9 @@ game::Object marker;
 bool placing = false;
 Vec3 place;
 void aimRig(Frame& f) {
-    auto hit = f.in.rightGrab ? game::raycast(f.right.pos, forward(f.right.rot), 200) : std::nullopt;
-    placing = hit && f.in.rightTrigger > 0.5f;
+    auto gun = gunHand(f);
+    auto hit = gun.grip ? game::raycast(gun.hand.pos, pointing(gun.hand), 200) : std::nullopt;
+    placing = hit && gun.trigger;
     if (!hit) { marker.destroy(); return; }
     if (!marker.alive()) { marker.destroy(); marker = game::Object::shape(game::Shape::Ball, {0.12f, 0.12f, 0.12f}, {0.6f, 0.25f, 0.85f}, false); }
     marker.setPose({*hit, {}});
@@ -229,6 +230,14 @@ Category rigCategory() {
         pose<kHead, [](P& r) { if (nowAndThen(memory[kHead])) spazHead(r); }>("Random Spaz Head Rotation"),
         pose<kHead, [](P& r) { if (nowAndThen(memory[kHead])) moveBody(r, shake(0.1f)); }>("Random Spaz Head Position"),
         pose<kHead, [](P& r) { r.head.rot = r.body.rot * euler(160, 90, 0); }>("Decapitate Rig"),
+        pose<kHead, [](P& r) { r.head.rot = r.head.rot * euler(0, 0, 180); }>("Upside Down Head"),
+        pose<kHead, [](P& r) { r.head.rot = r.head.rot * euler(0, 180, 0); }>("Backwards Head"),
+        pose<kHead, [](P& r) { r.head.rot = r.head.rot * euler(0, 90, 0); }>("Sideways Head"),
+        pose<kHead, [](P& r) { r.head.rot = r.head.rot * euler(0, 0, 90); }>("Broken Neck"),
+        pose<kHead, [](P& r) {  // nods to 159 beats per minute, as in ii's
+            double beat = std::fmod(now.time, 60 / 159.0);
+            r.head.rot = r.head.rot * euler(50 * static_cast<float>(std::exp(-7.6 * beat)), 0, 0);
+        }>("Head Bang"),
 
         // Your whole monkey
         pose<kBody, [](P& r) { turnAll(r, euler(90, headYaw(), 0)); }>("Lay Down"),
@@ -358,7 +367,7 @@ Category rigCategory() {
             float swing = now.in.a ? wave(8) : 0;
             upright(r);
             hands(r, at(r, -0.25f, -1.15f, swing), at(r, 0.25f, -1.15f, -swing), r.body.rot);
-            if (now.in.b) r.right = {at(r, 0.25f, -0.15f, 0) + normalized(forward(now.right.rot) - rotate(now.right.rot, kUp)) * 1.4f, now.right.rot * r.rightTwist};
+            if (now.in.b) r.right = {at(r, 0.25f, -0.15f, 0) + pointing(now.right) * 1.4f, now.right.rot * r.rightTwist};
         }>("Minecraft Animations [A / B]"),
 
         // When your monkey moves

@@ -68,7 +68,16 @@ struct MenuSettings {
     int theme = 0, size = 1, sound = 0, volume = 2, haptics = 1;
     bool rainbow = false, showFps = true, showList = true;
     bool rightHand = false, flip = false, outline = false, checkboxes = false, hidePointer = false, hidePages = false,
-         hideTitle = false, hideLeave = false;
+         hideTitle = false, hideLeave = false, hideSearch = false, hideReturn = false;
+    bool alphabetical = false, slowFade = false, flipFade = false, swapColors = false, slowFps = false;
+    bool gripless = false, triggerless = false, gunLeft = false, smoothDot = false;  // for every gun
     bool rainbowText = false, lower = false, upper = false, underline = false, strike = false, smallCaps = false;
 };
 extern MenuSettings menuSettings;
+
+// The hand that aims guns and what it is pressing, with the gun settings applied.
+struct GunHand { Pose hand; bool grip, trigger, other; };  // `other` = the other hand's trigger
+GunHand gunHand(Frame const& f);
+// Where your hand faces: along the fingers, like the ball you press the menu with. The hand's own
+// forward() is the top of the controller, so anything you aim uses this instead.
+inline Vec3 pointing(Pose const& hand) { return rotate(hand.rot, {0, -1, 0}); }
