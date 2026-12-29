@@ -27,13 +27,13 @@ struct Il2CppType;
     X(method_get_name, char const*, (MethodInfo const*))                                       \
     X(method_get_param_count, uint32_t, (MethodInfo const*))                                   \
     X(method_get_param, Il2CppType const*, (MethodInfo const*, uint32_t))                      \
+    X(method_get_flags, uint32_t, (MethodInfo const*, uint32_t*))                              \
     X(method_is_generic, bool, (MethodInfo const*))                                            \
     X(object_get_virtual_method, MethodInfo const*, (Il2CppObject*, MethodInfo const*))        \
     X(object_get_class, Il2CppClass*, (Il2CppObject*))                                         \
     X(object_new, Il2CppObject*, (Il2CppClass const*))                                         \
     X(object_unbox, void*, (Il2CppObject*))                                                    \
     X(runtime_invoke, Il2CppObject*, (MethodInfo const*, void*, void**, Il2CppObject**))       \
-    X(runtime_class_init, void, (Il2CppClass*))                                                \
     X(field_get_value, void, (Il2CppObject*, FieldInfo*, void*))                               \
     X(field_set_value, void, (Il2CppObject*, FieldInfo*, void*))                               \
     X(array_new, Il2CppObject*, (Il2CppClass*, uintptr_t))                                     \
@@ -83,10 +83,8 @@ Il2CppClass* findClass(char const* image, char const* ns, char const* name) {
         auto* img = api.assembly_get_image(assemblies[i]);
         std::string_view found = api.image_get_name(img);
         if (found != dll && found != image) continue;
-        if (auto* c = api.class_from_name(img, ns, name)) {
-            api.runtime_class_init(c);
-            return c;
-        }
+        // Its static constructor isn't run here: the engine does that by itself inside invoke(), where errors are caught.
+        if (auto* c = api.class_from_name(img, ns, name)) return c;
     }
     LOGE("class not found: %s.%s in %s", ns, name, image);
     return nullptr;
@@ -126,6 +124,9 @@ FieldInfo* findField(Il2CppClass* c, char const* name) {
 Result invoke(MethodInfo const* m, Il2CppObject* self, void** args, bool virt) {
     if (virt && m && self) m = api.object_get_virtual_method(self, m);
     if (!m) return {false, nullptr};
+    // The engine doesn't check this itself. It would read from address 0 and close the game.
+    constexpr uint32_t kStatic = 0x10;
+    if (!self && !(api.method_get_flags(m, nullptr) & kStatic)) return {false, nullptr};
     Il2CppObject* exception = nullptr;
     auto* value = api.runtime_invoke(m, self, args, &exception);
     if (!exception) return {true, value};

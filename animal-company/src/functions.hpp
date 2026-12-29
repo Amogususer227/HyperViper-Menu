@@ -19,8 +19,8 @@ inline constexpr std::pair<std::string_view, size_t> kPlaces[]{
     {"class_get_field_from_name", 44}, {"class_get_methods", 45}, {"class_get_name", 47}, {"class_get_parent", 49}, {"class_get_type", 61},
     {"domain_get", 73}, {"domain_get_assemblies", 75}, {"field_get_value", 90}, {"field_set_value", 93}, {"field_static_get_value", 95},
     {"gchandle_new", 115}, {"gchandle_get_target", 117}, {"gchandle_free", 123}, {"array_object_header_size", 125}, {"method_get_name", 137},
-    {"method_is_generic", 138}, {"method_get_param_count", 141}, {"method_get_param", 142}, {"object_get_class", 161},
-    {"object_get_virtual_method", 163}, {"object_new", 164}, {"object_unbox", 165}, {"runtime_invoke", 175}, {"runtime_class_init", 176},
+    {"method_is_generic", 138}, {"method_get_param_count", 141}, {"method_get_param", 142}, {"method_get_flags", 146}, {"object_get_class", 161},
+    {"object_get_virtual_method", 163}, {"object_new", 164}, {"object_unbox", 165}, {"runtime_invoke", 175},
     {"string_length", 180}, {"string_chars", 181}, {"string_new_len", 185}, {"thread_attach", 189}, {"thread_detach", 190},
     {"type_get_object", 202}, {"type_get_name", 205}, {"image_get_name", 214}};
 

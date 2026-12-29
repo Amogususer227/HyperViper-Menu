@@ -74,23 +74,39 @@ void* findSymbol(char const* name) { return reinterpret_cast<void*>(functions->f
 using Update = void (*)(void* self, void const* method);
 Update originalUpdate;
 
+// Whatever goes wrong in the menu, the game keeps running without it.
+template <class Work>
+bool safely(char const* what, Work&& work) {
+    try {
+        return work();
+    } catch (...) {
+        LOGE("%s failed, so the menu is staying off", what);
+        return false;
+    }
+}
+
+// Runs on the game's own thread, the only one Unity's functions may be used from.
 void updateHook(void* self, void const* method) {
-    static bool first = true;
-    if (first) LOGI("running");
-    first = false;
-    beforeMovement(static_cast<Il2CppObject*>(self));
+    static bool on = [] {
+        LOGI("setting up");
+        bool ok = safely("setting up", game::init);
+        if (ok) LOGI("ready");
+        else LOGE("this game version doesn't match, so the menu is staying off (see errors above)");
+        return ok;
+    }();
+    if (on) on = safely("a step", [&] { return beforeMovement(static_cast<Il2CppObject*>(self)), true; });
     originalUpdate(self, method);
-    afterMovement();
+    if (on) on = safely("a step", [] { return afterMovement(), true; });
 }
 
 void start() {
     LOGI("loaded, waiting for the game");
     for (int i = 0; !dl_iterate_phdr(visitLibrary, nullptr); i++) {
-        if (i == 120) {
+        if (i == 600) {
             LOGE("libil2cpp.so not found; was this loaded into Animal Company?");
             return;
         }
-        sleep(1);
+        usleep(200'000);
     }
     static Functions found = readFunctions();
     functions = &found;
@@ -99,16 +115,16 @@ void start() {
         LOGE("this version of the game is built differently, so the menu is staying off");
         return;
     }
-    while (!il2cpp::runtimeReady()) sleep(1);
-    sleep(10);  // let the game finish setting up its own classes first
+    while (!il2cpp::runtimeReady()) usleep(200'000);
+    sleep(2);  // the engine is still starting for a moment after that
 
+    // Only looks things up. Everything that runs game code waits for the player's first step, in updateHook.
     void* thread = il2cpp::attachThread();
-    if (game::init()) {
-        il2cpp::replaceMessage(game::updateMethod(), reinterpret_cast<void*>(updateHook),
-                               reinterpret_cast<void**>(&originalUpdate));
-        LOGI("ready");
+    if (auto* m = game::updateMethod()) {
+        il2cpp::replaceMessage(m, reinterpret_cast<void*>(updateHook), reinterpret_cast<void**>(&originalUpdate));
+        LOGI("waiting for your player");
     } else {
-        LOGE("this game version doesn't match, so the menu is staying off (see errors above)");
+        LOGE("this game version doesn't match, so the menu is staying off");
     }
     il2cpp::detachThread(thread);
 }

@@ -20,7 +20,7 @@ using O = Il2CppObject*;
 constexpr auto kCore = "UnityEngine.CoreModule", kPhysics = "UnityEngine.PhysicsModule", kUnity = "UnityEngine", kGame = "AnimalCompany";
 constexpr int kMap = ~(1 << 15);  // everything but the player's own body
 
-M playerUpdate, playerBody, playerGravity, playerTurn, playerGetSize, playerSetSize;
+M playerBody, playerGravity, playerTurn, playerGetSize, playerSetSize;
 M netLocal, netTeleport, netGetSize, netSetSize, netSpawned, netRunner, runnerSession, sessionCount, sessionName;
 M appState, stateSession, sessionCode, programCtor, programSubmit;
 M goCtor, goPrimitive, goTransform, goGet, goAdd, goActive, goLayer, objDestroy, objKeep, componentTransform, getPos, getRot, setPos, setRot, setScale;
@@ -175,9 +175,6 @@ bool init() {
 
     // The player
     auto* player = ac("GorillaLocomotion");
-    playerUpdate = findMethod(player, "FixedUpdate");
-    if (!playerUpdate) playerUpdate = findMethod(player, "Update");
-    ok = ok && playerUpdate;
     need(playerBody, findMethod(player, "get_playerRigidbody"));
     need(headField, findField(player, "headFollower"));
     need(leftField, findField(player, "leftHandFollower"));
@@ -240,7 +237,11 @@ bool init() {
     return ok;
 }
 
-MethodInfo const* updateMethod() { return playerUpdate; }
+MethodInfo const* updateMethod() {
+    auto* player = il2cpp::findClass(kGame, kGame, "GorillaLocomotion");
+    auto* m = il2cpp::findMethod(player, "FixedUpdate");
+    return m ? m : il2cpp::findMethod(player, "Update");
+}
 void setPlayer(O p) { self = isAlive(p) ? p : nullptr; }
 
 bool has(Need n) {

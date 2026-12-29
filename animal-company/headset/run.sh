@@ -7,6 +7,20 @@ lib=libhyperviper-animal-company.so
 here=$(cd "$(dirname "$0")" && pwd)
 work=/data/local/tmp/hyperviper-animal-company  # programs can't run from /sdcard
 fail() { echo "STOP: $*"; exit 1; }
+# Why the game closed: Android's own reason, then the crash itself
+why() {
+    dumpsys activity exit-info $game 2>/dev/null | grep -m1 -A3 "reason="
+    logcat -d -b crash 2>/dev/null | tail -n 90
+}
+closed() {
+    sleep 2  # Android is still writing it down
+    echo "Mod log:"
+    mod_log
+    echo "Crash report:"
+    why
+    fail "the game closed or crashed. Press Copy in the Console tab to share why"
+}
+mod_log() { logcat -d --pid="$pid" -s HyperViper; }
 
 [ "$(id -u)" = 0 ] || fail "this needs root"
 for f in frida-inject load.js $lib; do
@@ -29,6 +43,9 @@ if loaded || [ "$1" = restart ]; then
     done
 fi
 if ! pidof $game >/dev/null; then
+    case "$(dumpsys activity exit-info $game 2>/dev/null | grep -m1 "reason=")" in
+        *CRASH*|*SIGNALED*|*EXIT_SELF*) [ -d $work ] && { echo "Last time the game closed by itself:"; why; } ;;
+    esac
     echo "Opening Animal Company..."
     monkey -p $game -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
     n=0
@@ -36,8 +53,6 @@ if ! pidof $game >/dev/null; then
         n=$((n + 1)); [ $n -le 30 ] || fail "the game didn't open"
         sleep 1
     done
-    echo "Waiting 30 seconds for the game to load..."
-    sleep 30
 fi
 pid=$(pidof $game) || fail "the game closed while loading"
 case "$pid" in *" "*) fail "found more than one Animal Company process: $pid" ;; esac
@@ -45,14 +60,30 @@ case "$pid" in *" "*) fail "found more than one Animal Company process: $pid" ;;
 mkdir -p $work && cp "$here/frida-inject" "$here/load.js" "$here/$lib" $work/ || fail "couldn't copy the files"
 chmod 755 $work $work/frida-inject $work/$lib
 
+# The menu waits for the rest of the game by itself
+n=0
+until grep -q libil2cpp.so "/proc/$pid/maps" 2>/dev/null; do
+    [ -d "/proc/$pid" ] || closed
+    n=$((n + 1)); [ $n -le 60 ] || fail "the game didn't start"
+    sleep 1
+done
+
 echo "Loading into Animal Company ($pid)..."
 TMPDIR=/data/local/tmp timeout 60 $work/frida-inject -p "$pid" -s $work/load.js -e
 echo "frida-inject finished with code $?"
-[ -d "/proc/$pid" ] || fail "the game closed or crashed"
+[ -d "/proc/$pid" ] || closed
 grep -q $lib "/proc/$pid/maps" || fail "the mod didn't load"
 
-echo "Loaded. Waiting 15 seconds for it to start..."
-sleep 15
-[ -d "/proc/$pid" ] || fail "the game closed or crashed"
+echo "Loaded. Waiting for your player..."
+n=0
+until mod_log | grep -qE "ready|staying off|not found"; do
+    [ -d "/proc/$pid" ] || closed
+    n=$((n + 1)); [ $n -le 90 ] || break
+    sleep 1
+done
+sleep 3  # a crash right after it starts should be noticed too
+[ -d "/proc/$pid" ] || closed
 echo "Mod log:"
-logcat -d --pid="$pid" -s HyperViper
+mod_log
+mod_log | grep -q "staying off" && fail "the menu doesn't fit this version of the game. Press Copy in the Console tab to share why"
+exit 0

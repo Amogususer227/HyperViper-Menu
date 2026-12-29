@@ -27,8 +27,8 @@ namespace game {
 
 enum class Need { None, Move, Body, Ray, Touch, Turn, Speed, Teleport, Size, Arms, Light, Fog, Shadows, Detail, Sharpness, Volume };
 
-bool init();  // false if this version of the game doesn't match
-MethodInfo const* updateMethod();
+MethodInfo const* updateMethod();  // only looks, so it's safe on any thread
+bool init();  // false if this version of the game doesn't match. Only on the game's own thread
 void setPlayer(Il2CppObject* self);  // before anything below
 bool has(Need n);
 

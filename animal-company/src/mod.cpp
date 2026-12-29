@@ -92,11 +92,16 @@ bool wantsToggle(Input const& in) {
     return in.*b && !(before.*b);
 }
 
+bool makePanel() {
+    if (panel.alive()) return true;
+    static ui::Picture letters = ui::start();
+    if (!panel.create(letters.pixels, letters.width, letters.height)) return false;
+    panel.setVisible(false);
+    return true;
+}
+
 void openMenu(Frame const& f) {
-    if (!panel.alive()) {
-        static ui::Picture letters = ui::start();
-        if (!panel.create(letters.pixels, letters.width, letters.height)) { failed = true; return; }
-    }
+    if (!makePanel()) { failed = true; return; }
     Vec3 ahead = flat(forward(f.head.rot));
     place = {f.head.pos + ahead * 0.85f + Vec3{0, -0.05f, 0} - f.at, lookAlong(ahead)};
     open = true;
@@ -178,6 +183,8 @@ void afterMovement() {
     f.head = *head, f.left = *left, f.right = *right;
     f.at = game::position(), f.velocity = game::velocity();
 
+    static bool early = (makePanel(), true);  // made before it's needed, so it opens the moment you press the button
+    (void)early;
     if (wantsToggle(f.in) && !failed) {
         if (open) {
             open = false, dragging = false;

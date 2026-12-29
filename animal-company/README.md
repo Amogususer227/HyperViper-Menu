@@ -7,6 +7,8 @@ Extract the zip on the headset, then run as root:
 
     su -c "sh '/sdcard/Download/HyperViper-Animal-Company/run.sh'"
 
+The menu gets ready by itself the moment your player appears. If the game closes, the script prints Android's crash report.
+
 Press **Y** to open the menu. Point with your right hand, pull the trigger to click, use the right stick to scroll,
 and hold grip to move the menu. All of that can be changed under Settings.
 
