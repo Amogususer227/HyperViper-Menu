@@ -1,0 +1,95 @@
+# HyperViper Menu
+
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 12 categories, 154 mods
+and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
+**HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings.
+
+It works **only in private and modded lobbies, or when you aren't in a lobby**. In a public lobby, or
+if the lobby can't be checked, every mod is paused. Mods change only your own player and what you
+see; none of them target other players. Modding can still get your account banned.
+
+## HyperViper Launcher
+
+An app for the headset that gets the newest menu, runs the commands and starts the game.
+
+- **Launch**: a green light and "Rooted! Ready To Launch" means the button works. With a red light and
+  "Not Rooted", turn root on and press Check Again.
+- **Updates**: the installed build, and a button to get the newest one.
+- **Console**: what the commands printed. Copy this if something goes wrong.
+- **Settings**: when to update, whether to always restart the game, the update address, the root command.
+
+**[Download the launcher](https://github.com/Amogususer227/HyperViper-Menu/raw/updates/HyperViper-Launcher.apk)** on the headset,
+then install it from a root shell:
+
+    cp /sdcard/Download/HyperViper-Launcher.apk /data/local/tmp/ && pm install -r /data/local/tmp/HyperViper-Launcher.apk
+
+A copy of the menu is inside the app, and new builds come from this project's GitHub page, so it
+works anywhere.
+
+### Making and publishing updates
+
+Double-click `HyperViper Server.pyw` on the PC. When you save a change in `src`, it compiles it.
+Launchers on the same Wi-Fi get that build straight away, so you can try it first. **Publish to
+everyone** sends the build and its source code to GitHub, and every launcher gets it within about 5
+minutes. If the code has an error, the launcher shows the file and line and keeps the last build
+that worked.
+
+The first time, Windows asks whether Python may use the network. Allow it, or a headset on your Wi-Fi
+can't connect. The first publish opens GitHub's sign-in. Publishing replaces the files on GitHub with
+the ones on the PC, so make changes on the PC, not on the website.
+
+It needs Python with `pip install cryptography`, Git, the Android NDK in `android-ndk-r29` in your user
+folder (or `ANDROID_NDK_HOME`), CMake and Ninja.
+
+The menu runs as root, so the launcher only installs builds signed by the PC it was built on. The keys
+are in `.hyperviper` in your user folder. **Never share that folder**, and back it up: without it you
+can't update launchers you already gave out.
+
+## Controls
+
+- Hold **Y** (left controller) to show the menu on your left hand.
+- Touch buttons with the small ball in front of your right hand. The side bars change page.
+- **Return** goes back to the categories. **Disconnect** leaves the lobby.
+- The button a mod uses is in its name: A, B, X, LT/RT (triggers), LG/RG (grips), LS/RS (sticks).
+
+Joining a public lobby pauses every mod, removes what you built and restores your settings. The mods
+come back when you leave it. What you switch on is saved in the game's own folder
+(`files/hyperviper-menu.txt`). If the game closes within 10 seconds of the mods coming on, they stay
+off next time in case one of them crashed it.
+
+## Building your own launcher
+
+    python launcher/build.py
+
+It needs the Android SDK (`ANDROID_HOME`), a JDK, and `frida-inject` for android-arm64 from Frida's
+GitHub releases in `extern/frida`. A launcher only accepts builds signed by the PC that built it. Put
+your repository in `.hyperviper/github.txt` as `owner/name` first, or it only updates on your Wi-Fi.
+
+## Without the launcher
+
+`dev-build.bat` packs `Downloads/HyperViper-Menu.zip`. In the menu's folder on the headset,
+`sh update.sh` installs that zip and `sh run.sh` loads the menu.
+
+There is also a version for games patched with scotland2: run `scripts/setup.ps1`,
+`scripts/build.ps1 -Ndk <folder>` and `scripts/package.ps1`, then `run-android.sh` from the zip.
+
+## Files
+
+- `src/mods.cpp`: every mod and category
+- `src/mod.cpp`: draws the menu and runs the mods
+- `src/menu_state.hpp`: menu layout, themes, touch detection
+- `src/lobby_gate.hpp`: decides whether mods may run
+- `src/game.cpp`, `src/il2cpp.cpp`: everything that talks to the game
+- `src/sounds.hpp`: click sounds, as audio data
+- `launcher/`: the headset app, and its tests
+- `pc/hyperviper_server.py`: compiles and signs builds; `pc/publish.py`: puts them on GitHub
+- `tests/tests.cpp`: presses every button in a simulated game; `tests/render.py` draws the result
+
+## Credits and license
+
+GPL-3.0-or-later. The menu design, click sounds and platform placement are from **ii's Stupid Menu**
+by Goldentrophy Software. This is not an official version of it. The launcher includes
+[Frida](https://frida.re), under the wxWindows Library Licence.
+
+If you share the menu or the launcher, keep `LICENSE` and share the source code too. Every update
+already carries the menu's source inside it.

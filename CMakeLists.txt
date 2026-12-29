@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.22)
+project(hyperviper-menu VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "Build with scripts/build.ps1, which sets up the Android NDK.")
+endif()
+
+add_library(mod-common OBJECT src/mod.cpp src/mods.cpp src/game.cpp src/il2cpp.cpp)
+# For a game patched with scotland2.
+add_library(hyperviper-menu-scotland2 SHARED src/entry_scotland2.cpp)
+# Starts by itself, for any other way of loading a .so into the game.
+add_library(hyperviper-menu SHARED src/entry_standalone.cpp)
+
+foreach(target mod-common hyperviper-menu-scotland2 hyperviper-menu)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -fvisibility=hidden)
+    target_compile_definitions(${target} PRIVATE
+        MOD_ID="${PROJECT_NAME}" MOD_VERSION="${PROJECT_VERSION}")
+endforeach()
+set_target_properties(mod-common PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+foreach(target hyperviper-menu-scotland2 hyperviper-menu)
+    target_link_options(${target} PRIVATE
+        -s  # strip debug info, which contains paths from this PC
+        -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)
+    target_link_libraries(${target} PRIVATE mod-common log)
+endforeach()
+
+# Linked by name, so no path from this PC ends up inside the .so.
+target_link_directories(hyperviper-menu-scotland2 PRIVATE ${CMAKE_SOURCE_DIR}/extern)
+target_link_libraries(hyperviper-menu-scotland2 PRIVATE flamingo sl2)

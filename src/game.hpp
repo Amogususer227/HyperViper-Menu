@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Everything the mod asks of Unity and Gorilla Tag.
+#pragma once
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "il2cpp.hpp"
+#include "lobby_gate.hpp"
+#include "math.hpp"
+
+namespace game {
+
+struct Input {
+    bool leftGrab, rightGrab, x, y, a, b;
+    float leftTrigger, rightTrigger;
+    Vec2 leftStick, rightStick;
+};
+
+// Finds every class and method up front. False means this game version doesn't match,
+// and the mod must not install its hook.
+bool init();
+MethodInfo const* updateMethod();  // GTPlayer.LateUpdate, called once per frame
+
+// Parts of the game that individual mods rely on. If one is missing in this game version,
+// only the mods that need it are unavailable.
+enum class Need {
+    None, Move, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
+    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave
+};
+bool has(Need n);
+
+LobbyInfo lobbyInfo();
+std::optional<Input> input();
+std::optional<Pose> hand(bool left);
+std::optional<Pose> head();
+
+// Your own player
+Vec3 velocity();
+void setVelocity(Vec3 v);
+Vec3 position();
+void setPosition(Vec3 p);
+void turn(float degrees);
+bool touching(bool leftHand);
+enum class Tune { MaxJumpSpeed, JumpMultiplier, SlideControl, SlideFactor };
+float tune(Tune t);
+void setTune(Tune t, float value);
+void setFrozen(bool on);
+void setArmLength(float multiplier);
+// The tracked hand that the game's movement reads. The headset sets it again every frame.
+std::optional<Vec3> controller(bool left);
+void setController(bool left, Vec3 p);
+std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance);
+void vibrate(bool leftHand, float strength, float seconds);
+void leaveLobby();
+
+// How the world looks and sounds to you
+void setTimeScale(float s);
+void setTimeOfDay(int index);
+void stepTimeOfDay(int change);
+void resetTimeOfDay();
+void setRain(bool on);
+void resetWeather();
+void setFog(Color c, float fade, float height, float heightFade);
+void resetFog();
+void setFullbright(bool on);
+float viewDistance();
+void setViewDistance(float d);
+enum class Quality { Lod, TextureLimit, AntiAliasing };
+float quality(Quality q);
+void setQuality(Quality q, float value);
+// The headset screen's refresh rate. It ignores rates that aren't in displayRates().
+float displayRate();
+std::vector<float> displayRates();
+void setDisplayRate(float hz);
+void setVolume(float v);
+void playClick(int sound, float volume);
+
+enum class Shape { Ball = 0, Column = 2, Cube = 3 };  // UnityEngine.PrimitiveType
+
+// A GameObject made by this mod. It exists only on this headset; nothing is networked.
+class Object {
+public:
+    Object() = default;
+    static Object shape(Shape s, Vec3 size, Color color, bool solid);
+    static Object text(Vec2 size, Color color, bool topLeft = false);
+
+    bool alive() const;
+    void destroy();
+    void setPose(Pose p);
+    void setSize(Vec3 size);
+    void setColor(Color c);
+    void setVisible(bool on);
+    void setText(std::string const& s);
+    void addPhysics(Vec3 velocity);
+
+private:
+    il2cpp::Ref object_, transform_, material_, label_;
+};
+
+}  // namespace game
