@@ -314,17 +314,6 @@ void modFrame(double now) {
     last = now;
     fps += (1 / dt - fps) * 0.05f;
 
-    // Checked every frame, so mods stop as soon as the lobby isn't allowed.
-    Lobby current = classifyLobby(game::lobbyInfo());
-    if (current != lobby) {
-        LOGI("lobby: %s", lobbyText(current));
-        lobby = current;
-        view.dirty = true;
-    }
-    if (active && !modsAllowed(lobby)) {
-        active = false;
-    }
-
     auto in = game::input();
     auto left = game::hand(true), right = game::hand(false), head = game::head();
     if (!in || !left || !right || !head) return;
