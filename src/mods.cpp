@@ -1348,15 +1348,14 @@ struct TrackedHand { Vec3 last, velocity, offset; };
 TrackedHand trackedHands[2];
 }
 
-void predictHands(double now) {
+void predictHands(double now, game::Input const& in) {
     static double before = -1;
     float dt = static_cast<float>(now - before);
     bool fresh = before < 0 || dt > 0.2f;  // just switched on, or the game paused
     before = now;
     auto head = game::head();
-    auto in = game::input();
-    if (!head || !in || dt <= 0) return;
-    Hands all{{}, {}, *head, *in, now, std::min(dt, 0.05f)};
+    if (!head || dt <= 0) return;
+    Hands all{{}, {}, *head, in, now, std::min(dt, 0.05f)};
     Vec3 real[2];
     bool found[2]{};
     for (bool left : {false, true}) {

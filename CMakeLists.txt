@@ -7,7 +7,7 @@ if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Build with scripts/build.ps1, which sets up the Android NDK.")
 endif()
 
-add_library(mod-common OBJECT src/mod.cpp src/mods.cpp src/rig.cpp src/sound.cpp src/game.cpp src/il2cpp.cpp src/imgui_menu.cpp
+add_library(mod-common OBJECT src/mod.cpp src/mods.cpp src/rig.cpp src/sound.cpp src/game.cpp src/il2cpp.cpp src/imgui_menu.cpp src/about.cpp
     src/imgui/imgui.cpp src/imgui/imgui_draw.cpp src/imgui/imgui_tables.cpp src/imgui/imgui_widgets.cpp)
 set_source_files_properties(src/imgui/imgui.cpp src/imgui/imgui_draw.cpp src/imgui/imgui_tables.cpp src/imgui/imgui_widgets.cpp
     PROPERTIES COMPILE_OPTIONS "-w")

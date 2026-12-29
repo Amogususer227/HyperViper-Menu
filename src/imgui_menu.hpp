@@ -26,10 +26,13 @@ struct View {
     std::string status, empty;
     bool locked = false, canLeave = true;
     bool searching = false;
+    bool asking = false;     // a row that can't be used can still be clicked, to read about it
+    std::string hint;
+    std::string title, what, how;  // a mod's own page, if there is a title. Its button is the only row.
     std::string query;
     Color top, bottom, off, on, text;  // the theme
 };
-struct Clicked { int tab = -1, row = -1; char key = 0; bool leave = false; };  // keys are those of menu::kKeys
+struct Clicked { int tab = -1, row = -1; char key = 0; bool leave = false, back = false; };  // keys are those of menu::kKeys
 
 struct Picture { unsigned char* pixels; int width, height; };
 Picture start();  // the letters, once

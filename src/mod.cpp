@@ -8,11 +8,13 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "about.hpp"
 #include "game.hpp"
 #include "imgui_menu.hpp"
 #include "log.hpp"
@@ -36,6 +38,26 @@ Lobby lobby = Lobby::Unknown;
 float fps = 72;
 
 bool active = false;
+
+// ---- A mod's own page ----
+Mod* about = nullptr;  // the mod whose page is open
+bool asking = false;   // A is held, so picking a mod opens its page instead of switching it
+bool aimed = false;    // your hand is at the menu
+// A press that starts at the menu is for the menu, until you let go. Otherwise you'd fly off while reading about Fly [A].
+struct ForMenu {
+    bool was = false, taken = false;
+    void operator()(bool& button) {
+        if (!button) taken = false;
+        else if (!was && aimed) taken = true;
+        was = button;
+        if (taken) button = false;
+    }
+} forMenuA, forMenuX;
+void takeForMenu(game::Input& in) {  // the same input can go through this more than once
+    forMenuA(in.a);
+    if (menuSettings.rightHand) forMenuX(in.x);  // then your left hand is the one that presses
+}
+char const* askButton() { return menuSettings.rightHand ? "X" : "A"; }
 
 // The main list is the Enabled tab, then the categories.
 constexpr int kEnabledTab = 0;
@@ -112,6 +134,13 @@ bool unlocked(Mod const& mod) {
             for (auto& m : c.mods)
                 if (&m == &mod) return true;
     return false;
+}
+
+void nextAbout(int by) {  // the next or previous mod in the list you came from
+    auto list = openMods();
+    if (list.empty()) return;
+    int count = static_cast<int>(list.size()), at = static_cast<int>(std::find(list.begin(), list.end(), about) - list.begin());
+    about = list[static_cast<size_t>(at == count ? 0 : (at + by + count) % count)];
 }
 
 // Applies the text settings. Anything in <angle brackets> is formatting and stays as it is.
@@ -286,6 +315,7 @@ public:
         panel_.build(menu::kPanel, menu::kPanelRadius, 18);
         outline_.build(menu::kOutline, menu::kPanelRadius + 0.006f);
         line_.build(menu::kLine, 1);
+        card_.build(menu::kAbout, 0.012f);
         for (auto& p : pointers_) p = Object::shape(Shape::Ball, {0.01f, 0.01f, 0.01f}, {}, false);
         // A magnifying glass
         Vec3 at = menu::box(menu::kSearch).pos + Vec3{0.0045f, 0.0018f, 0.0018f};
@@ -306,8 +336,9 @@ public:
     }
 
     void close() {
-        for (auto* o : {&title_, &status_, &footer_, &handle_, &pointers_[0], &pointers_[1]}) o->destroy();
-        for (auto* o : {&panel_, &outline_, &line_, &lens_, &glass_}) o->destroy();
+        for (auto* o : {&title_, &status_, &footer_, &about_, &handle_, &pointers_[0], &pointers_[1]}) o->destroy();
+        aboutShown_.clear();
+        for (auto* o : {&panel_, &outline_, &line_, &card_, &lens_, &glass_}) o->destroy();
         for (auto& d : dots_) d.destroy();
         for (auto& r : rows_) { r.box.destroy(); r.text.destroy(); }
     }
@@ -322,7 +353,7 @@ public:
         bool changed = dirty;
         if (dirty) refresh(theme);
         bool blink = std::fmod(now, 1.0) < 0.5;
-        if (searching && (changed || blink != blink_)) {
+        if (searching && !::about && (changed || blink != blink_)) {
             rows_[0].text.setText(query.empty() ? (blink ? "Search|" : "Search ") : query + (blink ? "|" : " "));
             blink_ = blink;
         }
@@ -337,7 +368,7 @@ public:
         panel_.setColors([&](float level) { return panelColor(now, level); });
         if (menuSettings.rainbowText) {
             Color ink = rainbow(static_cast<float>(now) * 0.25f);
-            for (auto* t : {&title_, &status_, &footer_}) t->setColor(ink);
+            for (auto* t : {&title_, &status_, &footer_, &about_}) t->setColor(ink);
             for (auto& row : rows_) if (row.shown) row.text.setColor(ink);
         }
         int pressed = flashed_;
@@ -366,7 +397,7 @@ public:
         auto placeText = [&](Object& o, menu::Label const& l, float in = 0) {
             place(o, l.pos - Vec3{in, 0, 0}, {1, 1, 1}, menu::kTextRot);
         };
-        for (auto* o : {&panel_, &outline_, &line_}) o->place(hand, scale, resize);
+        for (auto* o : {&panel_, &outline_, &line_, &card_}) o->place(hand, scale, resize);
         float icon = pressed == menu::kSearch ? sink : 0;
         for (auto* o : {&lens_, &glass_}) o->place(hand, scale, resize, icon);
         place(handle_, menu::box(menu::kSearch).pos + Vec3{0.0045f - icon, -0.0051f, -0.0051f}, kHandle,
@@ -374,6 +405,7 @@ public:
         placeText(title_, menu::kTitle);
         placeText(status_, menu::kStatus);
         placeText(footer_, menu::kFooter);
+        if (about_.alive()) placeText(about_, {{0.064f, 0, menu::kAbout.pos.z + menu::kAbout.size.z / 2 - 0.009f - aboutHeight_ / 2}, {}});
         for (int i = 0; i < menu::kButtonCount; i++) {
             auto& r = rows_[idx(i)];
             if (!r.shown && !resize) continue;  // hidden ones need the new size too, for when they show
@@ -390,7 +422,45 @@ private:
     struct Row { Rounded box; Object text; Color color; bool shown = true; };
     static size_t idx(int i) { return static_cast<size_t>(i); }
 
+    // The text of the mod's page. Lines are split here, so every page has letters of the same size.
+    void writeAbout(menu::Theme const& theme) {
+        card_.setVisible(::about != nullptr);
+        std::string text;
+        int lines = 0;
+        if (::about) {
+            auto words = aboutMod(*::about);
+            Color c = lerp(theme.on, theme.text, 0.45f);
+            char heading[24];
+            auto byte = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255); };
+            std::snprintf(heading, sizeof heading, "<color=#%02X%02X%02X>", byte(c.r), byte(c.g), byte(c.b));
+            auto add = [&](std::string const& part, char const* before = "", char const* after = "") {
+                // A line is 1.15 letters high. A little is left over, so the game never has to shrink it.
+                for (auto& l : wrapped(part, menu::kAboutWidth / (menu::kAboutLine / 1.15f) * 0.95f, menuSettings.upper || menuSettings.smallCaps))
+                    text += (lines++ ? "\n" : "") + (before + l) + after;
+            };
+            add("What it does", heading, "</color>");
+            add(words.what);
+            add("");
+            add("How to use it", heading, "</color>");
+            add(words.how);
+            text = styled(text);
+        }
+        if (text != aboutShown_) {
+            about_.destroy();
+            aboutShown_ = text;
+            aboutHeight_ = menu::kAboutLine * static_cast<float>(lines);
+            if (!text.empty()) {
+                about_ = Object::text({menu::kAboutWidth, aboutHeight_}, theme.text, true);
+                about_.setText(text);
+                scale_ = -1;  // a new object needs its size
+            }
+        }
+        about_.setColor(theme.text);
+    }
+
     void refresh(menu::Theme const& theme) {
+        card_.setColor(lerp(theme.off, {0, 0, 0, 1}, 0.6f));
+        writeAbout(theme);
         for (auto* t : {&title_, &status_, &footer_}) t->setColor(theme.text);
         bool main = onMain();
         auto mods = main ? std::vector<Mod*>{} : openMods();
@@ -398,9 +468,13 @@ private:
         std::string page = std::to_string(openPage() + 1), title;
         if (!menuSettings.hideTitle)
             title = searching ? "Search" : main ? "HyperViper Menu" : nav.category == kEnabledTab ? "Enabled" : openCategory().name;
-        if (!menuSettings.hidePages) title += (title.empty() ? "" : " ") + ("<color=white>[" + page + "]</color>");
+        if (::about) title = ::about->name;
+        else if (!menuSettings.hidePages) title += (title.empty() ? "" : " ") + ("<color=white>[" + page + "]</color>");
         title_.setText(styled(title));
-        footer_.setText(menuSettings.hidePages ? "" : styled("Page " + page + " of " + std::to_string(pages)));
+        std::string foot = menuSettings.hidePages ? "" : "Page " + page + " of " + std::to_string(pages);
+        if (::about) foot = "The side buttons show the next mod";
+        else if (!main) foot += (foot.empty() ? "" : "   ") + ("Hold " + std::string(askButton())) + " and press a mod to read about it";
+        footer_.setText(styled(foot));
         outline_.setColor(edgeColor());
         line_.setColor(lerp(theme.on, theme.text, 0.6f));
         for (auto& d : dots_) d.setVisible(false);
@@ -408,16 +482,17 @@ private:
         pointers_[1].setVisible(searching && !menuSettings.hidePointer);
         lens_.setColor(theme.text);
         handle_.setColor(theme.text);
-        if (searching) set(0, true, "", lerp(theme.off, {0, 0, 0, 1}, 0.55f), theme.text);
-        for (int i = firstRow(); i < menu::kRows; i++) {
+        if (searching && !::about) set(0, true, "", lerp(theme.off, {0, 0, 0, 1}, 0.55f), theme.text);
+        for (int i = ::about ? 0 : firstRow(); i < menu::kRows; i++) {
+            if (::about && i < menu::kRows - 1) { set(i, false, "", theme.off, theme.text); continue; }
             int item = itemAt(i);
-            if (item >= count) {
+            if (!::about && item >= count) {
                 bool empty = (searching || nav.category == kEnabledTab) && count == 0 && i == firstRow();
                 set(i, empty, searching ? "No results found" : "Nothing is on yet", theme.off, theme.text);
                 continue;
             }
-            if (main) { set(i, true, mainRow(item), theme.off, theme.text); continue; }
-            auto const& mod = *mods[idx(item)];
+            if (main && !::about) { set(i, true, mainRow(item), theme.off, theme.text); continue; }
+            auto const& mod = ::about ? *::about : *mods[idx(item)];
             Color box = mod.enabled ? theme.on : theme.off;
             Color grey{0.35f, 0.35f, 0.35f};
             bool missing = !game::has(mod.need);
@@ -431,7 +506,7 @@ private:
         set(menu::kPrevious, true, "<", side, theme.text);
         set(menu::kNext, true, ">", side, theme.text);
         set(menu::kLeave, game::has(game::Need::Leave) && !menuSettings.hideLeave, "Disconnect", side, theme.text);
-        set(menu::kBack, !main && (searching || !menuSettings.hideReturn), "Return", side, theme.text);
+        set(menu::kBack, ::about || (!main && (searching || !menuSettings.hideReturn)), "Return", side, theme.text);
         Color lens = searching != menuSettings.swapColors ? theme.on : theme.off;
         bool search = searching || !menuSettings.hideSearch;
         set(menu::kSearch, search, "", lens, theme.text);
@@ -456,9 +531,11 @@ private:
     }
 
     static constexpr Vec3 kHandle{0.002f, 0.0026f, 0.0085f};
-    Rounded panel_, outline_, line_, lens_, glass_;
+    Rounded panel_, outline_, line_, card_, lens_, glass_;
     std::array<Rounded, menu::kRows> dots_;
-    Object title_, status_, footer_, handle_, pointers_[2];
+    Object title_, status_, footer_, about_, handle_, pointers_[2];
+    std::string aboutShown_;
+    float aboutHeight_ = 0;
     Pose at_;
     bool blink_ = false;
     std::array<Row, menu::kButtonCount> rows_;
@@ -480,6 +557,7 @@ void search(bool on, Frame const& f) {
     searching = on;
     query.clear();
     foundPage = 0;
+    about = nullptr;
     quietUntil = f.time + 0.3;
     if (on) putInFront(f);
     else keyboard.close();
@@ -494,6 +572,7 @@ bool pressMod(Mod& mod, Frame& f) {
 }
 
 void typeKey(char id) {
+    about = nullptr;
     if (id == menu::kClear) query.clear();
     else if (id == menu::kErase) { if (!query.empty()) query.pop_back(); }
     else if (query.size() < menu::kMaxQuery) query += static_cast<char>(std::tolower(static_cast<unsigned char>(id)));
@@ -513,19 +592,24 @@ void onKey(int key, bool left, Frame& f) {
 }
 
 void onButton(int button, bool left, Frame& f) {
-    if (button == menu::kPrevious || button == menu::kNext) {
+    if (about && (button == menu::kPrevious || button == menu::kNext)) nextAbout(button == menu::kNext ? 1 : -1);
+    else if (button == menu::kPrevious || button == menu::kNext) {
         int by = button == menu::kNext ? 1 : -1, pages = menu::Navigator::pages(itemCount(), rowsShown());
         openPage() = (openPage() + by + pages) % pages;
     } else if (button == menu::kSearch && !searching && menuSettings.hideSearch) return;
     else if (button == menu::kSearch) search(!searching, f);
+    else if (button == menu::kBack && about) about = nullptr;
     else if (button == menu::kBack && searching) search(false, f);
     else if (button == menu::kLeave) { if (!game::has(game::Need::Leave) || menuSettings.hideLeave) return; game::leaveLobby(); }
     else if (button == menu::kBack) { if (nav.category < 0 || menuSettings.hideReturn) return; nav.back(); }
+    else if (about) { if (button != menu::kRows - 1 || !pressMod(*about, f)) return; }
     else {
         int item = itemAt(button);
         if (item < 0 || button < firstRow() || item >= itemCount()) return;
         if (onMain()) {
             nav.open(categoryAt(item));
+        } else if (asking) {
+            about = openMods()[static_cast<size_t>(item)];
         } else {
             if (!pressMod(*openMods()[static_cast<size_t>(item)], f)) return;
             // Switching one off in the Enabled tab takes it out of the list, which can empty the last page
@@ -560,7 +644,8 @@ public:
         panel_.setVisible(true);
     }
     void close() {
-        open_ = dragging_ = false;
+        open_ = dragging_ = asked_ = wasDown_ = false;
+        about = nullptr;
         panel_.setVisible(false);
         beam_.setVisible(false);
     }
@@ -578,6 +663,11 @@ public:
         if (drawn_ >= 0 && f.time - drawn_ < 1.0 / 36) return;
         std::vector<Mod*> mods;
         auto view = describe(f, mods);
+        // A click counts when you let go of the trigger, but holding A when you pull it is enough
+        bool down = pointer.on && pointer.down;
+        if (down && !wasDown_) asked_ = asking;
+        view.asking = asking || (asked_ && (down || wasDown_));
+        wasDown_ = down;
         auto did = imgui_menu::draw(pointer, view, drawn_ < 0 ? 0.016f : std::min(static_cast<float>(f.time - drawn_), 0.1f));
         drawn_ = f.time;
         imgui_menu::mesh(shape_);
@@ -585,17 +675,26 @@ public:
         bool left = menuSettings.rightHand;
         if (did.tab >= 0) {
             tab_ = did.tab;
+            about = nullptr;
             query.clear();
             feedback(left);
         } else if (did.leave) {
             game::leaveLobby();
+            feedback(left);
+        } else if (did.back) {
+            about = nullptr;
             feedback(left);
         } else if (did.key) {
             feedback(left, true);
             if (did.key == menu::kClose) { tab_ = kEnabledTab; query.clear(); }
             else if (did.key != menu::kEnter) typeKey(did.key);
             else if (auto found = foundMods(); !found.empty()) pressMod(*found[0], f);
-        } else if (did.row >= 0 && did.row < static_cast<int>(mods.size()) && pressMod(*mods[static_cast<size_t>(did.row)], f)) feedback(left);
+        } else if (did.row >= 0 && did.row < static_cast<int>(mods.size())) {
+            auto* mod = mods[static_cast<size_t>(did.row)];
+            if (view.asking && !about) about = mod;
+            else if (!pressMod(*mod, f)) return;
+            feedback(left);
+        }
     }
 
 private:
@@ -649,6 +748,7 @@ private:
         }
         if (!p.on && held) waitGrip_ = true;  // grabbing something else first and then moving over the window doesn't take it
         if (!p.on && pull > 0.5f) waitTrigger_ = true;
+        aimed = p.on || dragging_;
         if (p.on || dragging_) grab = false, trigger = 0;  // these are for the window now, not for mods
         return p;
     }
@@ -662,7 +762,13 @@ private:
         v.tab = tab_;
         v.searching = tab_ == find;
         v.query = query;
-        if (v.searching) mods = foundMods();
+        v.hint = "Hold " + std::string(askButton()) + ": info";
+        if (about) {
+            auto words = aboutMod(*about);
+            v.title = about->name, v.what = words.what, v.how = words.how;
+            mods = {about};
+            v.searching = false;  // no keyboard on this page
+        } else if (v.searching) mods = foundMods();
         else {
             nav.category = categoryAt(tab_);
             mods = openMods();
@@ -702,6 +808,7 @@ private:
     Object beam_;
     Pose place_, inHand_;  // measured from the player, and from the hand that moves it
     bool open_ = false, failed_ = false, dragging_ = false, waitTrigger_ = false, waitGrip_ = false;
+    bool asked_ = false, wasDown_ = false;  // for A, at the last drawing
     int tab_ = 1;
     double drawn_ = -1, statusAt_ = -100;
     Lobby shownLobby_ = Lobby::Unknown;
@@ -709,10 +816,13 @@ private:
 } window;
 
 void updateMenu(Frame& f) {
+    asking = f.in.a || (menuSettings.rightHand && f.in.x);
+    takeForMenu(f.in);
+    aimed = false;
     static bool windowed = menuSettings.imgui;
     if (menuSettings.imgui && window.usable()) {
         if (searching) search(false, f);
-        if (view.open()) view.close();
+        if (view.open()) { view.close(); about = nullptr; }
         window.prepare();
         if (!windowed) window.open(f);  // just switched on, so show it
         windowed = true;
@@ -730,6 +840,7 @@ void updateMenu(Frame& f) {
     if (!menuOpen) {
         for (auto& finger : fingers) finger.press(-1, f.time);
         if (view.open()) view.close();
+        about = nullptr;
         if (menuSettings.hideReturn) nav.back();  // without the button, opening the menu again is the way back
         return;
     }
@@ -745,6 +856,8 @@ void updateMenu(Frame& f) {
     };
     for (bool left : {false, true}) {
         if (!searching && left != onRight) continue;  // the hand holding the menu can't press it
+        Vec3 off = rotate(inverse(place().rot), tip(left) - place().pos) * (1 / size()) - menu::kPanel.pos;
+        if (std::fabs(off.x) < 0.12f && std::fabs(off.y) < 0.24f && std::fabs(off.z) < 0.27f) aimed = true;
         int touched = menu::touchedButton(place(), size(), tip(left)), key = -1;
         if (searching && touched < 0) key = menu::touchedKey(menu::floatingKeys(spot, size()), size(), tip(left));
         bool pressed = fingers[left].press(touched >= 0 ? touched : key, f.time, key >= 0 ? menu::kKeyCooldown : menu::kCooldown);
@@ -790,8 +903,9 @@ void modFrame() {
 void beforeMovement(double now) {
     if (!active || !modsAllowed(classifyLobby(game::lobbyInfo()))) return;
     auto in = game::input();
+    if (in) takeForMenu(*in);
     changeMovement(in && in->rightGrab);
-    if (predictionsOn()) predictHands(now);
+    if (in && predictionsOn()) predictHands(now, *in);
 }
 
 void beforeRig() { restoreRig(); }

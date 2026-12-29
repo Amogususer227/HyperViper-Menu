@@ -38,6 +38,10 @@ inline constexpr Label label(int b) {
 inline constexpr float kPanelRadius = 0.026f;
 inline constexpr Box kOutline{{0.0485f, 0, 0}, {0.01f, 0.312f, 0.3945f}};  // just behind the panel's front
 inline constexpr Box kLine{{0.0555f, 0, 0.1262f}, {0.002f, 0.2f, 0.0016f}};  // under the title
+// A mod's own page: text over all rows but the last, which has the mod's button
+inline constexpr Box kAbout{{0.056f, 0, -0.00765f}, {0.009f, 0.27f, 0.2601f}};
+inline constexpr float kAboutLine = 0.0172f, kAboutWidth = 0.25f;
+inline constexpr int kAboutLines = 14;
 inline constexpr float kDotSize = 0.011f;  // at the end of a row, lit when the mod is on
 inline constexpr Vec3 lamp(int row) { return {0.0606f, -0.1195f, box(row).pos.z}; }
 

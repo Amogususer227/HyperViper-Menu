@@ -54,6 +54,8 @@ can't update launchers you already gave out.
 - **ImGui Menu**, in Menu Settings, turns the menu into a window that floats in front of you. Press **Y** to open and close
   it, point with your right hand, pull the trigger to click, scroll with the right stick and hold grip to move it.
 - Touch buttons with the small ball in front of your right hand. The side bars change page.
+- Hold **A** while you press a mod to read what it does and how to use it, without switching it on. The side buttons go to
+  the next one. With Right Hand Menu it is **X**, and in the ImGui Menu it works the same way.
 - **Enabled**, at the top of the first page, lists what is on. Press one there to switch it off.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
 - **Sound** plays the game's own sounds. Only you hear them.
@@ -85,6 +87,7 @@ There is also a version for games patched with scotland2: run `scripts/setup.ps1
 
 - `src/mods.cpp`: every mod and category
 - `src/imgui_menu.cpp`: draws the ImGui Menu, with [Dear ImGui](https://github.com/ocornut/imgui) in `src/imgui` (MIT license)
+- `src/about.cpp`: what each mod does and how to use it. A new mod needs a line here, or the tests fail
 - `src/mod.cpp`: draws the menu and runs the mods
 - `src/menu_state.hpp`: menu layout, themes, touch detection
 - `src/game.cpp`, `src/il2cpp.cpp`: everything that talks to the game

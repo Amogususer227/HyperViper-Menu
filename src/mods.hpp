@@ -58,7 +58,7 @@ void restoreMovement();
 extern bool menuOpen;
 
 bool predictionsOn();
-void predictHands(double now);
+void predictHands(double now, game::Input const& in);
 void restoreHands();
 
 // Seconds to wait before the next frame, to hold the frame rate picked in the Hz setting.

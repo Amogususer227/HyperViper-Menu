@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the real menu and mods against a simulated game, on a PC. See README.md.
+#include <cstring>
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <functional>
 #include <set>
 
+#include "about.hpp"
 #include "game.hpp"
 #include "imgui_menu.hpp"
 #include "menu_state.hpp"
@@ -223,13 +225,16 @@ static void dump(char const* file) {  // for tests/render.py
     std::ofstream out(file);
     Quat back = inverse(sim::left.rot);
     for (auto* o : live) {
-        if (!o->visible || o->text.find('\n') != o->text.npos) continue;  // skips the enabled mods list
+        if (!o->visible) continue;
         Vec3 p = rotate(back, o->pose.pos - sim::left.pos);
+        std::string words = o->text;
+        if (words.find('\n') != words.npos && std::fabs(p.x - 0.064f) > 0.001f) continue;  // the enabled mods list
+        for (size_t at; (at = words.find('\n')) != words.npos;) words.replace(at, 1, "|");
         Vec3 s = o->size;
         if (o->shape == game::Shape::Column) s = {s.y * 2, s.x, s.z};  // turned to face you
         out << (o->isText ? "text" : o->shape == game::Shape::Cube ? "cube" : "round") << '\t'
             << p.x << '\t' << p.y << '\t' << p.z << '\t' << s.x << '\t' << s.y << '\t'
-            << s.z << '\t' << o->color.r << '\t' << o->color.g << '\t' << o->color.b << '\t' << o->text << '\n';
+            << s.z << '\t' << o->color.r << '\t' << o->color.g << '\t' << o->color.b << '\t' << words << '\n';
     }
 }
 static bool restored() {
@@ -1698,6 +1703,167 @@ static void testMenuSettings() {
 }
 
 // Saved mods wait until your player exists; before that there is nothing for them to change
+// ---- Holding A and picking a mod opens its page ----
+static std::string aboutText() {
+    for (auto* o : live)
+        if (o->isText && o->visible && (o->text.find("What it does") != o->text.npos || o->text.find("WHAT IT DOES") != o->text.npos)) return o->text;
+    return "";
+}
+static void ask(int button) {  // like touch(), holding A as your hand comes to the menu
+    float scale = menu::kScales[size_t(menuSettings.size)];
+    sim::in.y = true;
+    Vec3 at = (sim::left * Pose{menu::box(button).pos * scale, {}}).pos - menu::kFingertip;
+    sim::right = {at + rotate(sim::left.rot, {0.08f, 0, 0}), {}};
+    frames(16);
+    sim::in.a = true;
+    frames(3);
+    sim::right.pos = at;
+    frames(2);
+    sim::right.pos = at + rotate(sim::left.rot, {0.08f, 0, 0});
+    frames(3);
+    sim::in.a = false;
+    frames(2);
+}
+static bool mentions(std::string const& text, std::string const& word) {
+    auto part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    for (size_t at = text.find(word); at != text.npos; at = text.find(word, at + 1))
+        if ((at == 0 || !part(text[at - 1])) && (at + word.size() >= text.size() || !part(text[at + word.size()]) || text[at + word.size()] == 's')) return true;
+    return false;
+}
+static void testAbout() {
+    // Every mod has a text, it fits on the page, and it names the buttons that are in the mod's name
+    size_t count = 0;
+    for (auto& c : categories())
+        for (auto& m : c.mods) {
+            count++;
+            auto a = aboutMod(m);
+            bool bad = a.what.size() < 10 || a.how.size() < 5 || a.what.back() != '.' || a.how.back() != '.';
+            for (bool capitals : {false, true}) {
+                size_t lines = 3;
+                for (auto* part : {&a.what, &a.how}) lines += wrapped(*part, menu::kAboutWidth / (menu::kAboutLine / 1.15f) * 0.95f, capitals).size();
+                bad = bad || lines > static_cast<size_t>(menu::kAboutLines);
+            }
+            std::string how = a.how;
+            size_t open = m.name.find('[');
+            if (open != m.name.npos) {
+                std::string keys = m.name.substr(open);
+                std::pair<char const*, char const*> const names[]{{"A", "A"}, {"B", "B"}, {"X", "X"}, {"LT", "left trigger"}, {"RT", "right trigger"},
+                    {"LG", "left grip"}, {"RG", "right grip"}, {"LS", "left stick"}, {"RS", "right stick"}, {"Grips", "grip"}, {"Sticks", "stick"}, {"Triggers", "triggers"}};
+                for (auto [key, name] : names) {
+                    if (!mentions(keys, key)) continue;
+                    std::string any = how;
+                    if (std::strlen(key) > 1) for (auto& ch : any) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (!mentions(any, name)) { bad = true; std::printf("%s is not in the text of ", name); }
+                }
+            }
+            if (bad) std::printf("bad text: %s\n", m.name.c_str());
+            CHECK(!bad);
+        }
+    CHECK(count == aboutCount());  // none left over from a mod that is gone
+    CHECK(wrapped("aa bb", 1, false).size() == 2 && wrapped("aa bb", 9, false).size() == 1 && wrapped("", 9, false).size() == 1);
+
+    clean();
+    menuSettings = {};
+    Pose leftBefore = sim::left, rightBefore = sim::right, headBefore = sim::head;
+    auto title = [] {
+        Vec3 at = (sim::left * Pose{menu::kTitle.pos, {}}).pos;
+        for (auto* o : live) if (o->isText && o->visible && length(o->pose.pos - at) < 1e-4f) return o->text;
+        return std::string();
+    };
+    sim::in = {}; frames(2);
+    touch(1);
+    CHECK(rowText(0) == "Fly [A]");
+    Vec3 before = sim::pos;
+    pressMod("Fly [A]");  // it is on, and A must not fly you while it is for the menu
+    ask(1);
+    CHECK(title() == "Trigger Fly [RT]" && !named("Trigger Fly [RT]").enabled && length(sim::pos - before) == 0);
+    CHECK(aboutText().find("Hold right trigger") != std::string::npos);
+    CHECK(rowText(0).empty() && rowText(6).empty() && rowText(7) == "Trigger Fly [RT]" && rowText(menu::kBack) == "Return");
+    touch(3); CHECK(title() == "Trigger Fly [RT]");  // the rows under the text can't be pressed
+    dump("about-fly.tsv");
+    touch(7); CHECK(named("Trigger Fly [RT]").enabled);  // its own button works
+    touch(7); CHECK(!named("Trigger Fly [RT]").enabled);
+    touch(menu::kNext); CHECK(title() == "Joystick Fly [LS]");
+    touch(menu::kPrevious); touch(menu::kPrevious); touch(menu::kPrevious);
+    CHECK(title() == "Fly Speed");  // round to the last one
+    dump("about-choice.tsv");
+    touch(menu::kBack);
+    CHECK(aboutText().empty() && rowText(0) == "Fly [A]" && rowText(1) == "Trigger Fly [RT]");
+    // A away from the menu still flies
+    sim::right = {{5, 5, 5}, {}}; frames(2);
+    sim::in.a = true; frames(5); sim::in.a = false; frames(2);
+    CHECK(length(sim::pos - before) > 0.1f);
+    // One that started away from the menu still opens a page, and closing the menu closes the page
+    pressMod("Fly [A]");
+    ask(2);
+    CHECK(!aboutText().empty());
+    sim::in = {}; frames(3); sim::in.y = true; frames(16);
+    CHECK(aboutText().empty() && rowText(0) == "Fly [A]");
+    // Categories just open
+    touch(menu::kBack);
+    ask(1);
+    CHECK(aboutText().empty() && rowText(0) == "Fly [A]");
+    // You can read about locked mods, but not switch them on
+    sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
+    frames(3);
+    ask(0);
+    CHECK(title() == "Fly [A]" && !aboutText().empty());
+    touch(7); CHECK(!named("Fly [A]").enabled);
+    touch(menu::kBack);
+    sim::lobby = {true, true, "x"};
+    frames(2);
+    // Longest page, in capitals and big
+    menuSettings.upper = true;
+    menuSettings.hideReturn = true;
+    ask(5);
+    CHECK(aboutText().find("HOLD A TO SPEED UP") != std::string::npos && rowText(menu::kBack) == "RETURN");
+    dump("about-capitals.tsv");
+    sim::in = {}; frames(3);  // closing goes back to the categories, because Return is hidden
+    menuSettings = {};
+    sim::in = {}; frames(3);
+
+    // Flick Jump moves your hand before the menu runs, so A must be kept from it too
+    pressMod("Flick Jump [A]");
+    sim::in.y = true; frames(16);
+    sim::right = {(sim::left * Pose{menu::box(3).pos, {}}).pos - menu::kFingertip + rotate(sim::left.rot, {0.08f, 0, 0}), {}};
+    frames(3);
+    beforeMovement(now += 0.01);
+    float idle = sim::hands[0].y;
+    modFrame(now);
+    sim::in.a = true;
+    beforeMovement(now += 0.01);
+    CHECK(std::fabs(sim::hands[0].y - idle) < 0.2f);
+    modFrame(now);
+    sim::in.a = false; frames(2);
+    sim::right = {{5, 5, 5}, {}}; frames(2);
+    sim::in.a = true;
+    beforeMovement(now += 0.01);
+    CHECK(sim::hands[0].y < idle - 1);  // and it does work away from the menu
+    modFrame(now);
+    pressMod("Flick Jump [A]");
+    sim::in = {}; frames(3);
+
+    // From the search results, and typing goes back to them
+    sim::head = {{0, 2, 0}, yaw(0.5f)};
+    searchSpot = {sim::head.pos, 0.5f};
+    touch(menu::kSearch);
+    sim::in = {}; frames(30);
+    key('H', true); key('A', true); key('L', true); key('O', true);
+    Pose at = menu::floatingMenu(searchSpot);
+    sim::right = {(at * Pose{menu::box(1).pos + Vec3{0.08f, 0, 0}, {}}).pos - menu::kFingertip, {}};
+    frames(3); sim::in.a = true; frames(2);
+    sim::right.pos = (at * Pose{menu::box(1).pos, {}}).pos - menu::kFingertip; frames(2);
+    sim::right = {{5, 5, 5}, {}}; sim::in = {}; frames(30);
+    CHECK(aboutText().find("golden ring") != std::string::npos && !named("Halo").enabled);
+    key(menu::kErase, true); frames(3);
+    CHECK(aboutText().empty() && floatingRow(1) == "Half Volume");
+    key(menu::kClose, true);
+    sim::in = {}; frames(5);
+    CHECK(!menuOpen);
+    sim::left = leftBefore, sim::right = rightBefore, sim::head = headBefore;
+    clean();
+}
+
 // The ImGui Menu, used the way you would: point, pull the trigger, scroll and grab
 static void aim(float x, float y) {
     constexpr float k = 0.70710678f;
@@ -1768,6 +1934,49 @@ static void testWindow() {
         for (auto& v : sim::panel.mesh.at) if (std::fabs(v.x) > 0.501f || std::fabs(v.y) > 0.36f) { CHECK(!"inside the window"); break; }
     }
 
+    // Holding A opens a mod's page instead of switching it on
+    clickTab(1);
+    dumpWindow("window-mods-hint.mesh");
+    auto askRow = [](int i, float top = 102) { sim::in.a = true; frames(2); clickRow(i, top); sim::in.a = false; frames(5); };
+    pressMod("Fly [A]");
+    Vec3 stood = sim::pos;
+    askRow(1);
+    CHECK(!named("Trigger Fly [RT]").enabled && length(sim::pos - stood) == 0);
+    dumpWindow("window-about.mesh");
+    pressMod("Fly [A]");
+    clickRow(1); clickRow(8);  // where rows were: nothing but the page is there
+    CHECK(!named("Fly [A]").enabled && !anyOn());
+    int trigger = -1;  // the page's own button is somewhere under the text
+    for (int y = 330; y < 840 && trigger < 0; y += 20) {
+        click(600, static_cast<float>(y));
+        if (named("Trigger Fly [RT]").enabled) trigger = y;
+    }
+    CHECK(trigger > 0);
+    click(600, static_cast<float>(trigger));
+    CHECK(!named("Trigger Fly [RT]").enabled);
+    click(350, 126);  // Back
+    clickRow(1);
+    CHECK(named("Trigger Fly [RT]").enabled);  // the list again
+    clickRow(1);
+    // The list is where you left it
+    aim(600, 400);
+    sim::in.rightStick = {0, -1}; frames(200); sim::in.rightStick = {};
+    auto listed = [] { frames(40); return sim::panel.mesh.at; };
+    aim(600, 97); auto lower = listed();
+    askRow(5);
+    CHECK(!anyOn());
+    click(350, 126);
+    aim(600, 97); auto again = listed();
+    size_t moved = 0;
+    for (size_t i = 0; i < lower.size() && i < again.size(); i++) moved += length(lower[i] - again[i]) > 1e-4f;
+    CHECK(lower.size() == again.size() && moved < lower.size() / 50);
+    // Letting go of A while the trigger is still down
+    clickTab(2); clickRow(0); CHECK(anyOn()); clickRow(0); CHECK(!anyOn());
+    aim(600, 132); sim::in.a = true; frames(5); sim::in.rightTrigger = 1; frames(6); sim::in.a = false; frames(6); sim::in.rightTrigger = 0; frames(8);
+    CHECK(!anyOn());
+    clickTab(2);  // a tab closes the page
+    clickRow(0); CHECK(anyOn()); clickRow(0);
+
     // The trigger and grip belong to the window while you point at it, and to mods when you don't
     pressMod("Platforms [Grips]");
     objects = live.size();
@@ -1814,6 +2023,9 @@ static void testWindow() {
     clickRow(0);
     CHECK(!named("Fly [A]").enabled && !anyOn());
     dumpWindow("window-locked.mesh");
+    sim::in.a = true; frames(2); clickRow(3); sim::in.a = false;  // reading is always allowed
+    dumpWindow("window-about-locked.mesh");
+    click(350, 126);
     int leaves = sim::leaves;
     click(1080, 53);
     CHECK(sim::leaves == leaves + 1);
@@ -1914,6 +2126,7 @@ int main() {
     testLook();
     testSearch();
     testEnabledTab();
+    testAbout();
     testMenuSettings();
     testLateStart();
     testMissing();

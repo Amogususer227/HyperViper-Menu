@@ -21,6 +21,13 @@ for path in sys.argv[1:]:
             shape([cx - b * S / 2, cy - c * S / 2, cx + b * S / 2, cy + c * S / 2], fill=col)
         else:
             text = re.sub("<[^>]*>", "", r[10])
+            if "|" in text and len(text) > 12:  # a mod's page: lines from the top left
+                step = b * S / (text.count("|") + 1)
+                f = ImageFont.truetype("arial.ttf", int(step / 1.15))
+                for i, part in enumerate(r[10].split("|")):
+                    colored = re.search("<color=(#[0-9A-F]{6})>", part)
+                    d.text((cx - a * S / 2, cy - b * S / 2 + i * step), re.sub("<[^>]*>", "", part), font=f, fill=colored[1] if colored else col)
+                continue
             for size in range(160, 8, -1):
                 f = ImageFont.truetype("arial.ttf", size)
                 l, t, rr, bb = d.textbbox((0, 0), text, font=f)

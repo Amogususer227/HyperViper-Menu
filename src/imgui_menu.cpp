@@ -53,13 +53,26 @@ bool tab(char const* name, bool open) {
     return clicked;
 }
 
-bool row(imgui_menu::Row const& m) {
+// One part of a mod's own page. The text wraps to the width of the page.
+void part(char const* heading, std::string const& text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, blend(look.on, look.text, 0.45f));
+    ImGui::SetCursorPosX(20);
+    ImGui::TextUnformatted(heading);
+    ImGui::PopStyleColor();
+    ImGui::SetCursorPosX(20);
+    ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 24);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy({1, 14});
+}
+
+bool row(imgui_menu::Row const& m, bool asking) {
     using R = imgui_menu::Row;
     ImGui::PushID(m.id);
     auto* d = ImGui::GetWindowDrawList();
     float w = ImGui::GetContentRegionAvail().x, h = 60;
     ImVec2 a = ImGui::GetCursorScreenPos(), b{a.x + w, a.y + h};
-    bool clicked = ImGui::InvisibleButton("mod", {w, h}) && m.usable, over = ImGui::IsItemHovered() && m.usable;
+    bool clicked = ImGui::InvisibleButton("mod", {w, h}) && (m.usable || asking), over = ImGui::IsItemHovered() && (m.usable || asking);
     ImVec4 base = m.on ? blend(look.on, look.off, 0.35f) : look.off, ink = look.text;
     if (!m.usable) base = blend(base, kGrey, 0.7f), ink = blend(ink, kGrey, 0.35f);
     if (over) base = blend(base, look.text, 0.14f);
@@ -197,6 +210,8 @@ Clicked draw(Pointer const& p, View const& view, float dt) {
     d->AddRectFilled(a, b, IM_COL32(0, 0, 0, 110), 18);
     d->AddCircleFilled({a.x + 30, a.y + 35}, 9, view.locked ? IM_COL32(255, 80, 90, 255) : IM_COL32(70, 230, 120, 255), 20);
     d->AddText({a.x + 52, a.y + 35 - ImGui::GetFontSize() / 2}, color(look.text), view.status.c_str());
+    float hint = ImGui::CalcTextSize(view.hint.c_str()).x * 0.7f;
+    d->AddText(normal, ImGui::GetFontSize() * 0.7f, {b.x - 214 - hint, a.y + 35 - ImGui::GetFontSize() * 0.35f}, color(look.dim), view.hint.c_str());
     if (view.canLeave) {
         ImGui::SetCursorPos({b.x - 194, a.y + 11});
         if (button("Disconnect", {182, 48}, look.off, "leave")) result.leave = true;
@@ -215,15 +230,37 @@ Clicked draw(Pointer const& p, View const& view, float dt) {
         y += 64, bottom = 322;
     }
     ImGui::SetCursorPos({290, y});
-    ImGui::BeginChild("mods", {kWidth - 290 - 20.0f, kHeight - y - bottom});
-    // A page that was just opened starts at the top
-    static int shown = -1;
-    static std::string found;
-    if (shown != view.tab || found != view.query) ImGui::SetScrollY(0);
-    shown = view.tab, found = view.query;
-    for (size_t i = 0; i < view.rows.size(); i++)
-        if (row(view.rows[i])) result.row = static_cast<int>(i);
-    if (view.rows.empty()) ImGui::TextUnformatted(view.empty.c_str());
+    if (!view.title.empty()) {  // its own page, so the list keeps its place for when you go back
+        ImGui::BeginChild("about", {kWidth - 290 - 20.0f, kHeight - y - bottom});
+        if (button("< Back", {150, 48}, look.off, "back")) result.back = true;
+        ImGui::Dummy({1, 6});
+        ImGui::PushFont(big);
+        ImGui::TextWrapped("%s", view.title.c_str());
+        ImGui::PopFont();
+        ImGui::Dummy({1, 6});
+        auto* under = ImGui::GetWindowDrawList();
+        ImVec2 from = ImGui::GetCursorScreenPos();
+        under->ChannelsSplit(2);
+        under->ChannelsSetCurrent(1);
+        ImGui::Dummy({1, 6});
+        part("What it does", view.what);
+        part("How to use it", view.how);
+        under->ChannelsSetCurrent(0);
+        under->AddRectFilled(from, {from.x + ImGui::GetContentRegionAvail().x, ImGui::GetCursorScreenPos().y - 8}, IM_COL32(0, 0, 0, 120), 14);
+        under->ChannelsMerge();
+        for (size_t i = 0; i < view.rows.size(); i++)
+            if (row(view.rows[i], false)) result.row = static_cast<int>(i);
+    } else {
+        ImGui::BeginChild("mods", {kWidth - 290 - 20.0f, kHeight - y - bottom});
+        // A page that was just opened starts at the top
+        static int shown = -1;
+        static std::string found;
+        if (shown != view.tab || found != view.query) ImGui::SetScrollY(0);
+        shown = view.tab, found = view.query;
+        for (size_t i = 0; i < view.rows.size(); i++)
+            if (row(view.rows[i], view.asking)) result.row = static_cast<int>(i);
+        if (view.rows.empty()) ImGui::TextUnformatted(view.empty.c_str());
+    }
     ImGui::EndChild();
     if (p.on) {
         auto* front = ImGui::GetForegroundDrawList();
