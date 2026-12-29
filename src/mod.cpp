@@ -322,7 +322,7 @@ void modFrame(double now) {
         view.dirty = true;
     }
     if (active && !modsAllowed(lobby)) {
-        active = false;
+        active = true;
         pauseMods();
     }
 
