@@ -322,8 +322,7 @@ void modFrame(double now) {
         view.dirty = true;
     }
     if (active && !modsAllowed(lobby)) {
-        active = true;
-        pauseMods();
+        active = false;
     }
 
     auto in = game::input();
