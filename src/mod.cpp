@@ -18,6 +18,7 @@
 #include "menu_state.hpp"
 #include "mods.hpp"
 #include "rig.hpp"
+#include "sound.hpp"
 
 namespace {
 
@@ -338,6 +339,7 @@ void modFrame(double now) {
     Vec3 vel = f.vel, pos = f.pos;
 
     updateMenu(f);
+    micFrame(f);
     if (!active) return;
     tickMods(f);
     if (game::has(game::Need::Move)) {

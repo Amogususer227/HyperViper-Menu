@@ -5,7 +5,7 @@ if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Build with scripts/build.ps1, which sets up the Android NDK.")
 endif()
 
-add_library(mod-common OBJECT src/mod.cpp src/mods.cpp src/rig.cpp src/game.cpp src/il2cpp.cpp)
+add_library(mod-common OBJECT src/mod.cpp src/mods.cpp src/rig.cpp src/sound.cpp src/game.cpp src/il2cpp.cpp)
 # For a game patched with scotland2.
 add_library(hyperviper-menu-scotland2 SHARED src/entry_scotland2.cpp)
 # Starts by itself, for any other way of loading a .so into the game.

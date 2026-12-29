@@ -43,6 +43,7 @@ M rigPost;
 F localRig, rigTeleportField, mapTarget, mapTwist;
 std::array<F, 3> rigParts;  // head, left, right
 C rigClass;
+M handSound, netRecorder, micGetOn, micSetOn, micRestart, micSetEcho, micGetRate, micSetRate, micGetBits, micSetBits;
 M bendUpdate, bendTrack, trSetLocalRot;
 F bendPlayer, bendCan, bendUsing, bendBody, bendLeft, bendRight, bendShoulders;
 enum { kNotYet, kHooked, kFailed } rigHook = kNotYet;
@@ -231,6 +232,17 @@ bool init() {
     rigPost = findMethod(rigClass, "PostTick");
     localRig = findField(rigClass, "gLocalRig");
     rigTeleportField = findField(rigClass, "justTeleportedSendsRemaining");
+    handSound = findMethod(rigClass, "PlayHandTapLocal", {INT, BOOL, FLT});
+    auto* mic = findClass("PhotonVoice", "Photon.Voice.Unity", "Recorder");
+    netRecorder = findMethod(net, "get_LocalRecorder");
+    micGetOn = findMethod(mic, "get_IsRecording");
+    micSetOn = findMethod(mic, "set_IsRecording", {BOOL});
+    micRestart = findMethod(mic, "RestartRecording", {BOOL});
+    micSetEcho = findMethod(mic, "set_DebugEchoMode", {BOOL});
+    micGetRate = findMethod(mic, "get_SamplingRate");
+    micSetRate = findMethod(mic, "set_SamplingRate", {"POpusCodec.Enums.SamplingRate"});
+    micGetBits = findMethod(mic, "get_Bitrate");
+    micSetBits = findMethod(mic, "set_Bitrate", {INT});
     rigParts = {findField(rigClass, "head"), findField(rigClass, "leftHand"), findField(rigClass, "rightHand")};
     mapTarget = findField(map, "rigTarget");
     mapTwist = findField(map, "trackingRotationOffset");
@@ -308,6 +320,8 @@ bool has(Need n) {
         case Need::Volume: return listenerVolume;
         case Need::Physics: return goAddComponent && rigidbodyClass && bodySetVel;
         case Need::Leave: return netLeave;
+        case Need::Sounds: return localRig && handSound;
+        case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
     }
     return false;
@@ -611,6 +625,37 @@ void playClick(int sound, float volume) {
         call(clipSetData, made, data, 0);
     }
     if (auto* s = source.get(); isAlive(s)) call(sourcePlay, s, clip.get(), volume);
+}
+
+void playGameSound(int id, bool left, float volume) {
+    if (auto* r = singleton(localRig)) call(handSound, r, id, left, volume);
+}
+
+namespace {
+Il2CppObject* recorder() {
+    auto* net = has(Need::Mic) ? singleton(netInstance) : nullptr;
+    auto* r = net ? call(netRecorder, net) : nullptr;
+    return isAlive(r) ? r : nullptr;
+}
+}  // namespace
+std::optional<bool> micRecording() {
+    auto* r = recorder();
+    return r ? get<bool>(micGetOn, r) : std::nullopt;
+}
+void setMicRecording(bool on) { if (auto* r = recorder()) call(micSetOn, r, on); }
+void restartMic() { if (auto* r = recorder()) call(micRestart, r, true); }
+void setMicEcho(bool on) { if (auto* r = recorder()) call(micSetEcho, r, on); }
+std::optional<MicQuality> micQuality() {
+    auto* r = recorder();
+    auto rate = r ? get<int>(micGetRate, r) : std::nullopt, bits = r ? get<int>(micGetBits, r) : std::nullopt;
+    if (!rate || !bits) return std::nullopt;
+    return MicQuality{*rate, *bits};
+}
+void setMicQuality(MicQuality q) {
+    auto* r = recorder();
+    if (!r) return;
+    call(micSetRate, r, q.rate);
+    call(micSetBits, r, q.bits);
 }
 
 Object Object::shape(Shape s, Vec3 size, Color color, bool solid) {

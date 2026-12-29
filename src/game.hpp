@@ -26,7 +26,7 @@ MethodInfo const* updateMethod();  // GTPlayer.LateUpdate, called once per frame
 // only the mods that need it are unavailable.
 enum class Need {
     None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
-    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig
+    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic
 };
 bool has(Need n);
 
@@ -102,6 +102,17 @@ std::vector<float> displayRates();
 void setDisplayRate(float hz);
 void setVolume(float v);
 void playClick(int sound, float volume);
+// One of the game's own sounds, from your hand. Only you hear it.
+void playGameSound(int id, bool left, float volume);
+
+// Your microphone. Empty when the game isn't using one, such as outside a lobby.
+std::optional<bool> micRecording();
+void setMicRecording(bool on);
+void restartMic();
+void setMicEcho(bool on);  // you hear yourself
+struct MicQuality { int rate, bits; };
+std::optional<MicQuality> micQuality();
+void setMicQuality(MicQuality q);
 
 enum class Shape { Ball = 0, Column = 2, Cube = 3 };  // UnityEngine.PrimitiveType
 

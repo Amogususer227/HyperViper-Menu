@@ -1,11 +1,11 @@
 # HyperViper Menu
 
-A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 13 categories, 283 mods
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 15 categories, 331 mods
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings.
 
 It works **only in private and modded lobbies, or when you aren't in a lobby**. In a public lobby, or
-if the lobby can't be checked, every mod is paused. Mods change only your own player and what you
+if the lobby can't be checked, every mod is paused except your microphone settings. Mods change only your own player and what you
 see; none of them target other players. Modding can still get your account banned.
 
 ## HyperViper Launcher
@@ -50,6 +50,8 @@ can't update launchers you already gave out.
 - Touch buttons with the small ball in front of your right hand. The side bars change page.
 - **Enabled**, at the top of the first page, lists what is on. Press one there to switch it off.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
+- **Sound** plays the game's own sounds. Only you hear them.
+- **Microphone** works in every lobby, so your microphone stays muted when you want it to.
 - **Return** goes back to the categories. **Disconnect** leaves the lobby.
 - The button a mod uses is in its name: A, B, X, LT/RT (triggers), LG/RG (grips), LS/RS (sticks).
 

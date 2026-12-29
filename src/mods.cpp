@@ -13,6 +13,7 @@
 #include "log.hpp"
 #include "menu_state.hpp"
 #include "rig.hpp"
+#include "sound.hpp"
 
 using game::Need, game::Object, game::Shape, game::Tune, game::Quality;
 using In = game::Input;
@@ -888,6 +889,9 @@ std::vector<Category> build() {
             if (ready(0.05)) for (bool left : {true, false}) game::vibrate(left, 1, 0.06f);
         }),
     }});
+
+    all.push_back(soundCategory());
+    all.push_back(micCategory());
 
     all.push_back({"Info Display", {
         flag<&hudSpeed>("Speed"), flag<&hudHeight>("Height"), flag<&hudFps>("FPS"), flag<&hudClock>("Clock"),

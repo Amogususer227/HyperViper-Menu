@@ -39,6 +39,10 @@ std::vector<float> rates{72, 80, 90, 120};
 int clicks = 0, leaves = 0, changes = 0;
 std::set<game::Need> missing;
 game::RigPose rig{{}, {}, {}, {}, euler(0, 0, 90), euler(0, 0, -90)};  // your monkey, as others see it
+std::vector<std::pair<int, bool>> heard;  // sounds: number, left hand
+bool micThere = true, recording = true, echo = false;
+int restarts = 0;
+game::MicQuality mic{16000, 20000};
 bool rigFirst = true;  // whether the game poses your monkey before or after it moves you
 int jumps = 0;
 // Body tracking, like GorillaIK: your torso's real direction, stored compared to your monkey's
@@ -110,6 +114,13 @@ std::vector<float> displayRates() { return sim::rates; }
 void setDisplayRate(float r) { if (std::find(sim::rates.begin(), sim::rates.end(), r) != sim::rates.end()) sim::rate = r; }
 void setVolume(float v) { sim::volume = v; sim::changes++; }
 void playClick(int, float) { sim::clicks++; }
+void playGameSound(int id, bool left, float v) { sim::heard.emplace_back(id, left); sim::changes++; CHECK(id >= 0 && id < 340 && v <= 0.6f); }
+std::optional<bool> micRecording() { return sim::micThere ? std::optional(sim::recording) : std::nullopt; }
+void setMicRecording(bool on) { sim::recording = on; }
+void restartMic() { sim::recording = true; sim::restarts++; }  // the real one starts it again too
+void setMicEcho(bool on) { sim::echo = on; }
+std::optional<MicQuality> micQuality() { return sim::micThere ? std::optional(sim::mic) : std::nullopt; }
+void setMicQuality(MicQuality q) { sim::mic = q; sim::changes++; }
 
 std::optional<Vec3> controller(bool l) { return sim::hands[l]; }
 void setController(bool l, Vec3 p) { sim::hands[l] = p; sim::changes++; }
@@ -196,7 +207,7 @@ static void dump(char const* file) {  // for tests/render.py
     }
 }
 static bool restored() {
-    return sim::tunes[0] == 6.5f && sim::tunes[1] == 1.1f && sim::tunes[2] == 0.00425f && sim::tunes[3] == 0.03f && sim::tunes[4] == 0.5f && sim::collisions &&
+    return sim::tunes[0] == 6.5f && sim::tunes[1] == 1.1f && sim::tunes[2] == 0.00425f && sim::tunes[3] == 0.03f && sim::tunes[4] == 0.5f && sim::collisions && sim::mic.rate == 16000 && sim::mic.bits == 20000 &&
            sim::arm == 1 && sim::timeScale == 1 && sim::volume == 1 && sim::view == 500 && sim::quality[0] == 1 &&
            sim::quality[1] == 0 && sim::quality[2] == 4 && !sim::frozen && !sim::fog && !sim::weather && !sim::bright;
 }
@@ -301,7 +312,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total >= 270);
+    CHECK(total >= 330);
 }
 
 static void enableAll() {
@@ -818,6 +829,68 @@ static void testRig() {
     CHECK(!replaceTableEntries(memory.data(), memory.data() + memory.size(), ptr(0x9), ptr(code), ptr(hook)) && memory == before);
 }
 
+static void testSound() {
+    clean();
+    pressMod("Wolf Sound Spam [RG]"); sim::heard.clear();
+    frames(72);
+    CHECK(sim::heard.empty());  // only while held
+    sim::in.rightGrab = true; frames(72);
+    CHECK(sim::heard.size() >= 8 && sim::heard.size() <= 11 && sim::heard[0] == std::pair(195, false));
+    pressMod("Siren Sound Spam [RG]"); sim::heard.clear(); frames(72);
+    CHECK(!named("Wolf Sound Spam [RG]").enabled);
+    for (size_t i = 0; i < sim::heard.size(); i++) CHECK(sim::heard[i].first == 48 || sim::heard[i].first == 50);
+    CHECK(sim::heard.size() > 5 && sim::heard[0] != sim::heard[1]);
+    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"}; frames(1); sim::heard.clear(); frames(72);
+    CHECK(sim::heard.empty());
+    clean();
+    while (named("Custom Sound ID").label() != "Custom Sound ID: 0") pressMod("Sound ID -1");
+    pressMod("Sound ID -1"); CHECK(named("Custom Sound ID").label() == "Custom Sound ID: 339");
+    pressMod("Sound ID +50"); CHECK(named("Custom Sound ID").label() == "Custom Sound ID: 49");
+    pressMod("Override Tap Sound"); frames(3); sim::heard.clear();
+    sim::touching = true; frames(30);
+    CHECK(sim::heard.size() == 2 && sim::heard[0].first == 49 && sim::heard[0].second != sim::heard[1].second);  // once per tap and hand
+    clean();
+    sim::heard.clear(); pressMod("Piano High F"); CHECK(sim::heard.size() == 1 && sim::heard[0].first == 307);
+
+    // Microphone
+    auto see = [] { for (auto* o : live) if (o->isText && o->text.rfind("MIC", 0) == 0) return o->text; return std::string(); };
+    pressMod("Mute Microphone"); frames(2);
+    CHECK(!sim::recording && see() == "MIC OFF");
+    LobbyInfo const publicLobby{true, false, "forest;DEFAULT;Casual;;"};
+    sim::lobby = publicLobby; frames(5);
+    CHECK(!sim::recording && see() == "MIC OFF");  // a public lobby must not switch it back on
+    sim::micThere = false; frames(3); sim::micThere = true; sim::recording = true; frames(1);
+    CHECK(!sim::recording);  // nor a new lobby, which starts it again
+    sim::lobby = {true, true, "x"}; frames(2);
+    int restarts = sim::restarts;
+    pressMod("Reload Microphone"); pressMod("Low Quality Microphone"); frames(200);
+    CHECK(!sim::recording && sim::restarts == restarts && sim::mic.rate == 8000);  // nor a restart
+    pressMod("Low Quality Microphone");
+    pressMod("Mute Microphone"); frames(2);
+    CHECK(sim::recording && see().empty() && sim::mic.rate == 16000);
+    // If the game stopped it, it stays stopped
+    sim::recording = false; frames(5);
+    CHECK(!sim::recording);
+    sim::recording = true;
+    pressMod("High Quality Microphone"); restarts = sim::restarts; frames(300);
+    CHECK(sim::mic.rate == 24000 && sim::mic.bits == 30000 && sim::restarts == restarts + 1);  // once, not over and over
+    pressMod("Low Quality Microphone"); frames(300);
+    CHECK(sim::mic.rate == 8000);
+    clean();
+    CHECK(sim::mic.rate == 16000 && sim::mic.bits == 20000);
+    pressMod("VRChat Mic Indicators [B]"); frames(2);
+    CHECK(see() == "MIC ON");
+    sim::lobby = publicLobby; frames(2);
+    sim::in.b = true; frames(10); sim::in.b = false; frames(2);
+    CHECK(!sim::recording && see() == "MIC OFF");  // works everywhere
+    sim::in.b = true; frames(10); sim::in.b = false; frames(2);
+    CHECK(sim::recording && see() == "MIC ON");
+    pressMod("VRChat Mic Indicators [B]");
+    pressMod("Microphone Feedback"); frames(2); CHECK(sim::echo);
+    pressMod("Microphone Feedback"); frames(2); CHECK(!sim::echo && see().empty());
+    clean();
+}
+
 static void testEnabledTab() {
     clean();
     std::vector<char const*> const names{"Halo", "Crown", "Tail", "Wings", "Low Gravity", "Hand Cubes", "Fireflies", "Speed Boost", "Compass"};
@@ -946,6 +1019,7 @@ int main() {
     testSpeed();
     testNewMods();
     testRig();
+    testSound();
     testEnabledTab();
     testMenuSettings();
     testLateStart();
