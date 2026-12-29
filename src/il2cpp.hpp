@@ -45,6 +45,8 @@ Il2CppObject* readStaticObject(FieldInfo* f);
 // Sends calls to a virtual or interface method of this class to `hook`. Returns the original code, or null.
 // Call it only after the game has made an object of this class.
 void* replaceVirtual(Il2CppClass* c, MethodInfo const* m, void* hook);
+// Sends calls that Unity itself makes to a method, such as LateUpdate, to `hook`. `original` is set first.
+void replaceMessage(MethodInfo const* m, void* hook, void** original);
 void* unboxRaw(Il2CppObject* boxed);
 Il2CppObject* newObject(Il2CppClass* c);
 Il2CppObject* newString(std::string const& s);

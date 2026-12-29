@@ -79,19 +79,6 @@ void lateUpdateHook(void* self, void const* method) {
     modFrame();
 }
 
-// Unity calls LateUpdate through the address stored in its MethodInfo, so replacing that
-// address is enough. It is one aligned write, so it's safe while the game is running.
-// Newer Unity versions keep a second copy right after it; replace that too if it matches.
-void installHook(MethodInfo const* method) {
-    auto* slots = reinterpret_cast<void**>(const_cast<MethodInfo*>(method));
-    void* original = slots[0];
-    originalLateUpdate = reinterpret_cast<LateUpdate>(original);
-    void* hook = reinterpret_cast<void*>(lateUpdateHook);
-    bool second = slots[1] == original;
-    __atomic_store_n(&slots[0], hook, __ATOMIC_RELEASE);
-    if (second) __atomic_store_n(&slots[1], hook, __ATOMIC_RELEASE);
-}
-
 void start() {
     LOGI("loaded, waiting for the game");
     for (int i = 0; !dl_iterate_phdr(visitLibrary, nullptr); i++) {
@@ -107,7 +94,8 @@ void start() {
 
     void* thread = il2cpp::attachThread();
     if (game::init()) {
-        installHook(game::updateMethod());
+        il2cpp::replaceMessage(game::updateMethod(), reinterpret_cast<void*>(lateUpdateHook),
+                               reinterpret_cast<void**>(&originalLateUpdate));
         LOGI("ready");
     } else {
         LOGE("this game version doesn't match, so the mod is staying off (see errors above)");

@@ -8,3 +8,4 @@ Category rigCategory();
 void rigInput(Frame const& f);  // once per frame, before the poses below
 void restoreRig();              // just before the game poses your monkey
 void poseRig();                 // straight after
+bool bendRig();                 // before the game bends your torso and arms; true if body tracking was read

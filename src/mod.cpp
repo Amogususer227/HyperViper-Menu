@@ -294,8 +294,14 @@ void beforeMovement(double now) {
 }
 
 void beforeRig() { restoreRig(); }
+static bool allowedNow() { return active && modsAllowed(classifyLobby(game::lobbyInfo())); }
 void afterRig() {
-    if (active && modsAllowed(classifyLobby(game::lobbyInfo()))) poseRig();
+    if (allowedNow()) poseRig();
+}
+bool beforeBend() {
+    if (allowedNow()) return bendRig();
+    restoreRig();
+    return false;
 }
 
 void modFrame(double now) {
@@ -326,7 +332,7 @@ void modFrame(double now) {
         active = true;
         resumeMods();
     }
-    game::watchRig(beforeRig, afterRig);
+    game::watchRig(beforeRig, afterRig, beforeBend);
     Frame f{*in, was, *head, *left, *right, game::velocity(), game::position(), dt, now};
     was = *in;
     Vec3 vel = f.vel, pos = f.pos;

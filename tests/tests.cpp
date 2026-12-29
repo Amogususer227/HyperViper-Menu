@@ -41,6 +41,11 @@ std::set<game::Need> missing;
 game::RigPose rig{{}, {}, {}, {}, euler(0, 0, 90), euler(0, 0, -90)};  // your monkey, as others see it
 bool rigFirst = true;  // whether the game poses your monkey before or after it moves you
 int jumps = 0;
+// Body tracking, like GorillaIK: your torso's real direction, stored compared to your monkey's
+bool tracking = false, bending = false, bendFirst = false;
+Quat torso;
+game::Torso bend;
+Quat seenTorso() { return rig.body.rot * (bending ? bend.body : Quat{}); }  // what everyone sees
 size_t peak = 0;
 }  // namespace sim
 
@@ -74,7 +79,17 @@ std::optional<Vec3> raycast(Vec3 from, Vec3 d, float far, Vec3* normal) {
 std::optional<RigPose> rig() { return sim::rig; }
 void setRig(RigPose const& r) { sim::rig = r; sim::changes++; }
 void rigTeleported() { sim::jumps++; }
-void watchRig(void (*)(), void (*)()) {}
+void watchRig(void (*)(), void (*)(), bool (*)()) {}
+Torso torso() { return sim::bending ? Torso{Torso::Held, sim::bend.body, sim::bend.leftElbow, sim::bend.rightElbow} : Torso{Torso::Straight, {}, {}, {}}; }
+void trackTorso() {
+    sim::bending = sim::tracking;
+    if (sim::tracking) sim::bend = {Torso::Held, inverse(sim::rig.body.rot) * sim::torso, sim::left.pos, sim::right.pos};
+}
+void setTorso(Torso const& t) {
+    if (t.kind == Torso::Live) return;
+    sim::bending = sim::bending && t.kind == Torso::Held;
+    if (sim::bending) sim::bend = t;
+}
 void vibrate(bool, float s, float) { if (s == 1) sim::changes++; }
 void leaveLobby() { sim::leaves++; }
 void setTimeScale(float s) { sim::timeScale = s; sim::changes++; }
@@ -124,13 +139,18 @@ static void postTick() {
     sim::rig = naturalRig(sim::rig.head.rot);
     afterRig();
 }
+static void bend() { if (!beforeBend()) game::trackTorso(); }
 static float difference(game::RigPose const& a, game::RigPose const& b) {
     float most = 0;
     for (auto p : {&game::RigPose::body, &game::RigPose::head, &game::RigPose::left, &game::RigPose::right})
-        most = std::max({most, length((a.*p).pos - (b.*p).pos), angleBetween((a.*p).rot, (b.*p).rot) / 57});
+        // The game shows only how the head is turned, not where it is
+        most = std::max({most, p == &game::RigPose::head ? 0 : length((a.*p).pos - (b.*p).pos), angleBetween((a.*p).rot, (b.*p).rot) / 57});
     return most;
 }
-static float rigOff() { return difference(sim::rig, naturalRig(sim::head.rot)); }  // 0 = posed normally
+static float rigOff() {
+    float torso = sim::tracking ? angleBetween(sim::seenTorso(), sim::torso) / 57 : 0;
+    return std::max(torso, difference(sim::rig, naturalRig(sim::head.rot)));
+}  // 0 = posed normally
 static void frames(int n) {
     for (int i = 0; i < n; i++) {
         now += 1 / 72.0;
@@ -141,9 +161,11 @@ static void frames(int n) {
         beforeMovement(now);
         std::copy(std::begin(sim::tunes), std::end(sim::tunes), sim::used);
         sim::slipped = sim::slip;
+        if (sim::bendFirst) bend();
         if (sim::rigFirst) postTick();
         modFrame(now);
         if (!sim::rigFirst) postTick();
+        if (!sim::bendFirst) bend();
     }
 }
 
@@ -649,8 +671,12 @@ static void testRig() {
     };
     game::Input const uses[]{{}, {.a = true}, {.b = true}, {.rightGrab = true}, {.rightTrigger = 1}, {.rightGrab = true, .rightTrigger = 1},
                              {.leftStick = {0.9f, 0.5f}}};
-    for (bool first : {true, false}) {
+    for (int order = 0; order < 6; order++) {  // every order the game could do things in, without and with body tracking
+        bool first = order % 2 == 0;
         sim::rigFirst = first;
+        sim::bendFirst = order >= 4;
+        sim::tracking = order >= 2;
+        sim::torso = yaw(0.5f) * euler(12, 0, 5);
         frames(3);
         CHECK(rigOff() < 1e-3f);
         for (auto& m : tab->mods) {
@@ -692,6 +718,35 @@ static void testRig() {
         CHECK(rigOff() < 1e-3f);
     }
     sim::rigFirst = true;
+    sim::bendFirst = false;
+
+    // With body tracking on, your torso has to follow the pose as well
+    auto torsoUp = [] { return rotate(sim::seenTorso(), {0, 1, 0}); };
+    sim::torso = sim::head.rot * euler(10, 0, 0);
+    frames(2);
+    CHECK(torsoUp().y > 0.98f && sim::bending);
+    pressMod("Lay Down"); frames(3);
+    CHECK(sim::bending && angleBetween(sim::seenTorso(), euler(90, 0.4f * 180 / kPi, 0) * euler(10, 0, 0)) < 0.5f);
+    for (auto n : {"Upside Down Rig Full", "Upside Down Rig", "Upside Down Body"}) {
+        pressMod(n); frames(3);
+        CHECK(torsoUp().y < -0.97f);
+    }
+    clean(); frames(3);
+    pressMod("T Pose [A]"); sim::in.a = true; frames(3);
+    CHECK(!sim::bending);  // your real elbows would bend the arms
+    sim::in.a = false; frames(3);
+    CHECK(sim::bending && rigOff() < 1e-3f);
+    clean();
+    for (auto n : {"Ghost [A]", "Laggy Rig", "Freeze Rig Body"}) {  // a frozen monkey's torso stays still too
+        pressMod(n); sim::in.a = true; frames(3);
+        Quat still = sim::seenTorso();
+        sim::torso = sim::torso * euler(0, 40, 0); frames(5);
+        CHECK(angleBetween(sim::seenTorso(), still) < 0.5f);
+        clean(); frames(3);
+        CHECK(rigOff() < 1e-3f);
+    }
+    sim::tracking = false;
+    frames(3);
 
     pressMod("Lay Down"); pressMod("Ghost [A]");
     touch(3);

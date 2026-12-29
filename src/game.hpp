@@ -57,16 +57,29 @@ std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance, Vec3* nor
 void vibrate(bool leftHand, float strength, float seconds);
 void leaveLobby();
 
+// How your torso and elbows bend with the game's body tracking, compared to the rest of your monkey
+struct Torso {
+    // Live: as tracked right now. Held: as below. Straight: as if body tracking was off.
+    enum Kind { Live, Held, Straight } kind = Live;
+    Quat body;
+    Vec3 leftElbow, rightElbow;
+};
 // Your monkey, as you and others see it. The game sets this from your headset every frame.
+// Only the head's turn matters: the game always puts it on top of the body.
 struct RigPose {
     Pose body, head, left, right;
     Quat leftTwist, rightTwist;  // how the hands are turned compared to your real ones
+    Torso torso = {};
 };
 std::optional<RigPose> rig();
 void setRig(RigPose const& r);
 void rigTeleported();  // the next few updates are shown as a jump
-// Calls these around the game's own posing of your monkey, every frame.
-void watchRig(void (*before)(), void (*after)());
+Torso torso();         // Held with the current values, or Straight without body tracking
+void trackTorso();     // reads body tracking again
+void setTorso(Torso const& t);
+// Calls the first two around the game's own posing of your monkey, every frame. `bend` runs before the game
+// bends its torso and arms, and returns true if it has already read body tracking.
+void watchRig(void (*before)(), void (*after)(), bool (*bend)());
 
 // How the world looks and sounds to you
 void setTimeScale(float s);

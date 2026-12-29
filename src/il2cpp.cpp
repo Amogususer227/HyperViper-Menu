@@ -185,6 +185,17 @@ void* replaceVirtual(Il2CppClass* c, MethodInfo const* m, void* hook) {
     return replaceTableEntries(reinterpret_cast<uintptr_t*>(begin), reinterpret_cast<uintptr_t*>(end), m, m->methodPointer, hook);
 }
 
+// Unity calls these through the address stored in the MethodInfo, so replacing that address is enough. It is one
+// aligned write, so it's safe while the game is running. Newer Unity versions keep a second copy right after it;
+// replace that too if it matches.
+void replaceMessage(MethodInfo const* m, void* hook, void** original) {
+    auto* slots = reinterpret_cast<void**>(const_cast<MethodInfo*>(m));
+    void* old = *original = slots[0];
+    bool second = slots[1] == old;
+    __atomic_store_n(&slots[0], hook, __ATOMIC_RELEASE);
+    if (second) __atomic_store_n(&slots[1], hook, __ATOMIC_RELEASE);
+}
+
 void* unboxRaw(Il2CppObject* boxed) { return api.object_unbox(boxed); }
 Il2CppObject* newObject(Il2CppClass* c) { return api.object_new(c); }
 Il2CppObject* newString(std::string const& s) {

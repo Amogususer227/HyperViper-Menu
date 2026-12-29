@@ -43,6 +43,8 @@ M rigPost;
 F localRig, rigTeleportField, mapTarget, mapTwist;
 std::array<F, 3> rigParts;  // head, left, right
 C rigClass;
+M bendUpdate, bendTrack, trSetLocalRot;
+F bendPlayer, bendCan, bendUsing, bendBody, bendLeft, bendRight, bendShoulders;
 enum { kNotYet, kHooked, kFailed } rigHook = kNotYet;
 C tmpClass, rigidbodyClass, audioSourceClass;
 
@@ -232,6 +234,18 @@ bool init() {
     rigParts = {findField(rigClass, "head"), findField(rigClass, "leftHand"), findField(rigClass, "rightHand")};
     mapTarget = findField(map, "rigTarget");
     mapTwist = findField(map, "trackingRotationOffset");
+    auto* bender = findClass(kGame, "", "GorillaIK");
+    auto* benders = findClass(kGame, "", "GorillaIKMgr");
+    bendUpdate = findMethod(benders, "LateUpdate");
+    bendPlayer = findField(benders, "playerIK");
+    bendTrack = findMethod(bender, "SkeletonUpdate");
+    bendCan = findField(bender, "canUseUpdatedIK");
+    bendUsing = findField(bender, "usingUpdatedIK");
+    bendBody = findField(bender, "targetBodyRot");
+    bendLeft = findField(bender, "leftElbowDirection");
+    bendRight = findField(bender, "rightElbowDirection");
+    bendShoulders = findField(bender, "projectedBodyRotation");
+    trSetLocalRot = findMethod(transform, "set_localRotation", {Q});
 
     timeSetScale = findMethod(time, "set_timeScale", {FLT});
     skyInstance = findField(sky, "instance");
@@ -434,11 +448,27 @@ using PostTick = void (*)(Il2CppObject*, MethodInfo const*);
 PostTick originalPostTick;
 void (*beforeRig)();
 void (*afterRig)();
+bool (*bendRig)();
 void postTickHook(Il2CppObject* self, MethodInfo const* m) {  // runs for everyone's monkey
     bool mine = self && self == il2cpp::readStaticObject(localRig);
     if (mine) beforeRig();
     originalPostTick(self, m);
     if (mine) afterRig();
+}
+
+bool canBend() {
+    return bendUpdate && bendPlayer && bendTrack && bendCan && bendUsing && bendBody && bendLeft && bendRight && bendShoulders && trSetLocalRot;
+}
+using LateUpdate = void (*)(Il2CppObject*, MethodInfo const*);
+LateUpdate originalBend;
+// The game reads body tracking and bends everyone's torso and arms in one go. To get in between, it is told
+// that body tracking can't be used, after it has been read here.
+void bendHook(Il2CppObject* self, MethodInfo const* m) {
+    auto* p = singleton(bendPlayer);
+    bool ready = p && field<bool>(p, bendCan) && bendRig(), no = false, yes = true;
+    if (ready) il2cpp::writeField(p, bendCan, &no);
+    originalBend(self, m);
+    if (ready) il2cpp::writeField(p, bendCan, &yes);
 }
 }  // namespace
 
@@ -451,7 +481,7 @@ std::optional<RigPose> rig() {
         auto d = field<Vec3>(field<Il2CppObject*>(singleton(localRig), rigParts[i]), mapTwist);
         return euler(d.x, d.y, d.z);
     };
-    return RigPose{*body, *head, *left, *right, twist(1), twist(2)};
+    return RigPose{*body, *head, *left, *right, twist(1), twist(2), {}};
 }
 void setRig(RigPose const& r) {
     auto p = rigTransforms();
@@ -462,18 +492,42 @@ void setRig(RigPose const& r) {
         call(trSetRot, t, pose.rot);
     }
 }
+Torso torso() {
+    auto* p = canBend() ? singleton(bendPlayer) : nullptr;
+    if (!p || !field<bool>(p, bendUsing)) return {Torso::Straight, {}, {}, {}};
+    return {Torso::Held, field<Quat>(p, bendBody), field<Vec3>(p, bendLeft), field<Vec3>(p, bendRight)};
+}
+void trackTorso() {
+    if (auto* p = singleton(bendPlayer)) call(bendTrack, p);
+}
+void setTorso(Torso const& t) {
+    auto* p = singleton(bendPlayer);
+    if (!p || t.kind == Torso::Live) return;
+    bool use = t.kind == Torso::Held && field<bool>(p, bendUsing);  // never on when the game has it off
+    il2cpp::writeField(p, bendUsing, &use);
+    if (!use) return;
+    Torso copy = t;
+    il2cpp::writeField(p, bendBody, &copy.body);
+    il2cpp::writeField(p, bendLeft, &copy.leftElbow);
+    il2cpp::writeField(p, bendRight, &copy.rightElbow);
+    if (auto* s = field<Il2CppObject*>(p, bendShoulders); isAlive(s)) call(trSetLocalRot, s, t.body);
+}
 void rigTeleported() {
     int sends = 3;
     if (auto* r = singleton(localRig); r && rigTeleportField) il2cpp::writeField(r, rigTeleportField, &sends);
 }
-void watchRig(void (*before)(), void (*after)()) {
+void watchRig(void (*before)(), void (*after)(), bool (*bend)()) {
     if (rigHook != kNotYet || !has(Need::Rig) || !singleton(localRig)) return;
     beforeRig = before;
     afterRig = after;
+    bendRig = bend;
     originalPostTick = reinterpret_cast<PostTick>(rigPost->methodPointer);
     rigHook = il2cpp::replaceVirtual(rigClass, rigPost, reinterpret_cast<void*>(postTickHook)) ? kHooked : kFailed;
     if (rigHook == kFailed) LOGE("couldn't follow your monkey's pose, so the Rig tab stays off");
     else LOGI("rig ready");
+    if (rigHook != kHooked) return;
+    if (canBend()) il2cpp::replaceMessage(bendUpdate, reinterpret_cast<void*>(bendHook), reinterpret_cast<void**>(&originalBend));
+    else LOGE("couldn't follow body tracking, so some rig mods look wrong while it's on");
 }
 
 void setTimeScale(float s) {

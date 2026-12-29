@@ -5,7 +5,7 @@
 #include <array>
 #include <cstdlib>
 
-using game::Need, game::RigPose;
+using game::Need, game::RigPose, game::Torso;
 
 namespace {
 
@@ -14,6 +14,8 @@ constexpr Vec3 kGone{0, -99999, 0};  // far below the map
 
 Frame now{};       // your buttons and real hands
 RigPose real;      // where the game put your monkey
+RigPose shown;     // where it is now
+Torso tracked;     // how body tracking bends you, whatever is shown
 bool posed = false;
 
 // ---- One slot per kind of change, so different kinds can be combined ----
@@ -36,10 +38,15 @@ Mod pose(char const* name, void (*tick)(Frame&) = nullptr) {
     return {name, Mod::Toggle, Need::Rig, tick, stepOn<S, Run>, stepOff<S, Run>, 100 + S, nullptr, {}, false};
 }
 
+// A copy that keeps its torso and elbows still too
+RigPose frozen(RigPose r) {
+    if (r.torso.kind == Torso::Live) r.torso = tracked;
+    return r;
+}
 // True while `button` is held. The first frame remembers the pose it started from.
 bool hold(Memory& m, bool button, RigPose const& r) {
     if (!button) { m = {}; return false; }
-    if (m.fresh) { m.fresh = false; m.from = r; m.pos = r.body.pos; m.start = now.time; }
+    if (m.fresh) { m.fresh = false; m.from = frozen(r); m.pos = r.body.pos; m.start = now.time; }
     return true;
 }
 
@@ -61,11 +68,17 @@ void turnAll(RigPose& r, Quat to) {
     for (auto* p : {&r.head, &r.left, &r.right})
         *p = r.body * Pose{rotate(inverse(old.rot), p->pos - old.pos), inverse(old.rot) * p->rot};
 }
-// Turns only the torso: your head and hands stay where they really are
-void turnBody(RigPose& r, Quat to) { r.body.rot = to; }
+// Turns only the torso: your head and hands stay where they really are. Body tracking would turn it straight back.
+void turnBody(RigPose& r, Quat to) {
+    r.body.rot = to;
+    r.torso.kind = Torso::Straight;
+}
+// Moves the body, and the head with it, away from your hands
+void moveBody(RigPose& r, Vec3 by) { r.body.pos = r.body.pos + by; r.head.pos = r.head.pos + by; }
 void hands(RigPose& r, Vec3 left, Vec3 right, Quat rot) {
     r.left = {left, rot * r.leftTwist};
     r.right = {right, rot * r.rightTwist};
+    r.torso.kind = Torso::Straight;  // your real elbows and torso don't fit these arms
 }
 Vec3 at(RigPose const& r, float x, float y, float z) { return r.body.pos + rotate(r.body.rot, {x, y, z}); }
 void spazHead(RigPose& r) { r.head.rot = r.head.rot * randomTurn(); }
@@ -152,7 +165,8 @@ void ghostly(RigPose& r) {
         *parts[i] = {s.pos, s.rot};
     }
     m.fresh = false;
-    r.body = {r.head.pos + neck, yaw(yawOf(r.head.rot))};
+    turnBody(r, yaw(yawOf(r.head.rot)));
+    r.body.pos = r.head.pos + neck;
 }
 
 // ---- Which pose is shown ----
@@ -191,7 +205,7 @@ Category rigCategory() {
         }, 100 + kWhere, nullptr, {}, false},
         pose<kWhere, [](P& r) { if (now.in.rightGrab) { moveTo(r, now.right.pos); turnAll(r, now.right.rot); } }>("Grab Rig [RG]"),
         pose<kWhere, physics>("Rig Physics [RT]"),
-        pose<kWhere, [](P& r) { move(r, kUp * (0.65f + wave(2.25f) * 0.2f)); }>("Floating Rig"),
+        pose<kWhere, [](P& r) { moveBody(r, kUp * (0.65f + wave(2.25f) * 0.2f)); }>("Floating Rig"),
         pose<kWhere, [](P& r) { if (now.in.rightGrab) move(r, forward(r.body.rot) * (wave(4) * 2)); }>("Draw Line [RG]"),
         pose<kWhere, [](P& r) { if (now.in.rightGrab) move(r, rotate(yaw(spin(229) * kPi / 180), {0, 0, 2})); }>("Draw Circle [RG]"),
 
@@ -203,9 +217,9 @@ Category rigCategory() {
         pose<kHead, [](P& r) { r.head.rot = r.head.rot * euler(random(0, 360), 0, 0); }>("Spaz Head X"),
         pose<kHead, [](P& r) { r.head.rot = r.head.rot * euler(0, random(0, 360), 0); }>("Spaz Head Y"),
         pose<kHead, [](P& r) { r.head.rot = r.head.rot * euler(0, 0, random(0, 360)); }>("Spaz Head Z"),
-        pose<kHead, [](P& r) { r.head.pos = r.head.pos + shake(0.1f); }>("Spaz Head Position"),
+        pose<kHead, [](P& r) { moveBody(r, shake(0.1f)); }>("Spaz Head Position"),
         pose<kHead, [](P& r) { if (nowAndThen(memory[kHead])) spazHead(r); }>("Random Spaz Head Rotation"),
-        pose<kHead, [](P& r) { if (nowAndThen(memory[kHead])) r.head.pos = r.head.pos + shake(0.1f); }>("Random Spaz Head Position"),
+        pose<kHead, [](P& r) { if (nowAndThen(memory[kHead])) moveBody(r, shake(0.1f)); }>("Random Spaz Head Position"),
         pose<kHead, [](P& r) { r.head.rot = r.body.rot * euler(160, 90, 0); }>("Decapitate Rig"),
 
         // Your whole monkey
@@ -281,9 +295,14 @@ Category rigCategory() {
         }>("Freeze Body Rotation [RG]"),
 
         // Your arms, and animations
-        pose<kLimbs, [](P& r) { if (now.in.a) for (auto* p : {&r.head, &r.left, &r.right}) p->pos = p->pos + shake(0.1f); }>("Spaz Rig [A]"),
         pose<kLimbs, [](P& r) {
             if (!now.in.a) return;
+            moveBody(r, shake(0.1f));
+            for (auto* p : {&r.left, &r.right}) p->pos = p->pos + shake(0.1f);
+        }>("Spaz Rig [A]"),
+        pose<kLimbs, [](P& r) {
+            if (!now.in.a) return;
+            r.torso.kind = Torso::Straight;
             for (auto* p : {&r.left, &r.right}) { p->rot = randomTurn(); p->pos = p->pos + forward(p->rot) * 3; }
         }>("Spaz Rig Hands [A]"),
         pose<kLimbs, [](P& r) { hands(r, at(r, -0.08f, -0.03f, 0), at(r, 0.08f, -0.03f, 0), r.body.rot * euler(0, 180, 180)); }>("Paralyze Rig"),
@@ -332,7 +351,7 @@ Category rigCategory() {
         // When your monkey moves
         pose<kShow, [](P& r) {
             auto& m = memory[kShow];
-            if (m.fresh || now.time - m.start > 0.5) { m.fresh = false; m.start = now.time; m.from = r; }
+            if (m.fresh || now.time - m.start > 0.5) { m.fresh = false; m.start = now.time; m.from = frozen(r); }
             r = m.from;
         }>("Laggy Rig"),
         pose<kShow, [](P& r) { if (often()) move(r, kGone); }>("Flash Rig"),
@@ -340,13 +359,13 @@ Category rigCategory() {
         pose<kShow, [](P& r) { if (often()) move(r, rotate(yaw(spin(172) * kPi / 180), {0, 1, 1})); }>("Double Orbit Rig"),
         pose<kShow, [](P& r) {
             auto& m = memory[kShow];
-            if (m.fresh || updateNow) m.from = r;
+            if (m.fresh || updateNow) m.from = frozen(r);
             m.fresh = updateNow = false;
             r = m.from;
         }>("Update Rig [A]", [](Frame& f) { if (f.pressed(&game::Input::a)) updateNow = true; }),
         pose<kShow, [](P& r) {
             auto& m = memory[kShow];
-            if (m.fresh) m.from = r;
+            if (m.fresh) m.from = frozen(r);
             m.fresh = false;
             P held = m.from;
             turnAll(held, r.body.rot);
@@ -355,13 +374,14 @@ Category rigCategory() {
         }>("Freeze Rig Limbs"),
         pose<kShow, [](P& r) {
             auto& m = memory[kShow];
-            if (m.fresh) m.from = r;
+            if (m.fresh) m.from = frozen(r);
             m.fresh = false;
             r.body = m.from.body;
+            r.torso = m.from.torso;
         }>("Freeze Rig Body"),
         pose<kShow, [](P& r) {
             auto& m = memory[kShow];
-            if (m.fresh) m.from = r;
+            if (m.fresh) m.from = frozen(r);
             m.fresh = false;
             moveTo(r, m.from.body.pos);
         }>("Freeze Rig"),
@@ -384,16 +404,18 @@ void poseRig() {
     auto found = game::rig();
     if (!found) return;
     real = *found;
+    if (!was) tracked = game::torso();
     RigPose r = real;
     for (Step s : steps) if (s) s(r);
     if (ghost) {
-        if (ghostFresh) ghostPose = r;
+        if (ghostFresh) ghostPose = frozen(r);
         ghostFresh = false;
         r = ghostPose;
     }
     if (hidden) move(r, kGone);
     if (any) {
         game::setRig(r);
+        shown = r;
         posed = true;
     }
     // Shown as a jump, not as your monkey flying across the map
@@ -401,4 +423,16 @@ void poseRig() {
     if (length(r.body.pos - shownAt) > 3) game::rigTeleported();
     shownAt = r.body.pos;
     was = any;
+}
+
+bool bendRig() {
+    if (!posed) return false;
+    // Tracking gives your torso's real direction, and the game stores it compared to your monkey's. While your
+    // monkey is turned that would cancel the turn, so read it with your monkey as it really is.
+    game::setRig(real);
+    game::trackTorso();
+    tracked = game::torso();
+    game::setRig(shown);
+    game::setTorso(shown.torso);
+    return true;
 }
