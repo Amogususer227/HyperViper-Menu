@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstring>
 
 #include "log.hpp"
 #include "sounds.hpp"
@@ -48,6 +51,12 @@ M bendUpdate, bendTrack, trSetLocalRot;
 F bendPlayer, bendCan, bendUsing, bendBody, bendLeft, bendRight, bendShoulders;
 enum { kNotYet, kHooked, kFailed } rigHook = kNotYet;
 C tmpClass, rigidbodyClass, audioSourceClass;
+// For the ImGui Menu
+M materialCtor, materialTexture, materialQueue, rendererSetMaterial, rendererOrder, colorSpace;
+M meshCtor, meshAt, meshUv, meshColor, meshColor32, meshTriangles, meshSetTriangles, meshDynamic, filterMesh;
+M textureCtor, texturePixels, texturePixelsLevel, textureColors, textureRaw, textureApply, textureApply2;
+C materialClass, meshRendererClass, filterClass, meshClass, textureClass, vec3Class, vec2Class, colorClass, color32Class, intClass, byteClass;
+bool panelReady = false;
 
 // Unity objects can be destroyed while their C# half still exists.
 bool isAlive(Il2CppObject* o) {
@@ -113,6 +122,61 @@ int platformLayer() {
     // The layer the PC menu uses. The player collides with it.
     int layer = get<int>(layerFromName, nullptr, il2cpp::newString("BuilderProp")).value_or(0);
     return layer < 0 ? 0 : layer;
+}
+
+Il2CppObject* findShader(std::initializer_list<char const*> names) {
+    for (auto* n : names)
+        if (auto* s = call(shaderFind, nullptr, il2cpp::newString(n)); isAlive(s)) return s;
+    return nullptr;
+}
+template <class T>
+void fill(Il2CppObject* array, std::vector<T> const& from) { std::memcpy(il2cpp::arrayData(array), from.data(), from.size() * sizeof(T)); }
+
+// Everything the ImGui Menu is drawn with. Without it, only that setting is lost.
+bool findPanel() {
+    using il2cpp::findClass, il2cpp::findMethod;
+    constexpr auto INT = "System.Int32", BOOL = "System.Boolean";
+    bool ok = shaderFind && goCtor && goAddComponent && goSetActive && dontDestroy;
+    auto need = [&ok](auto& slot, auto* found) { slot = found; ok = ok && found; };
+    auto unity = [](char const* name) { return findClass(kCore, "UnityEngine", name); };
+    need(meshRendererClass, unity("MeshRenderer"));
+    need(filterClass, unity("MeshFilter"));
+    need(meshClass, unity("Mesh"));
+    need(textureClass, unity("Texture2D"));
+    need(materialClass, unity("Material"));
+    need(vec3Class, unity("Vector3"));
+    need(vec2Class, unity("Vector2"));
+    need(colorClass, unity("Color"));
+    need(color32Class, unity("Color32"));
+    need(intClass, findClass("mscorlib", "System", "Int32"));
+    byteClass = findClass("mscorlib", "System", "Byte");
+    need(materialCtor, findMethod(materialClass, ".ctor", {"UnityEngine.Shader"}));
+    need(materialTexture, findMethod(materialClass, "set_mainTexture", {"UnityEngine.Texture"}));
+    materialQueue = findMethod(materialClass, "set_renderQueue", {INT});
+    rendererSetMaterial = findMethod(rendererClass, "set_sharedMaterial", {"UnityEngine.Material"});
+    if (!rendererSetMaterial) need(rendererSetMaterial, findMethod(rendererClass, "set_material", {"UnityEngine.Material"}));
+    rendererOrder = findMethod(rendererClass, "set_sortingOrder", {INT});
+    need(meshCtor, findMethod(meshClass, ".ctor"));
+    need(meshAt, findMethod(meshClass, "set_vertices", {"UnityEngine.Vector3[]"}));
+    need(meshUv, findMethod(meshClass, "set_uv", {"UnityEngine.Vector2[]"}));
+    meshColor = findMethod(meshClass, "set_colors", {"UnityEngine.Color[]"});
+    meshColor32 = findMethod(meshClass, "set_colors32", {"UnityEngine.Color32[]"});
+    meshTriangles = findMethod(meshClass, "set_triangles", {"System.Int32[]"});
+    if (!meshTriangles) meshSetTriangles = findMethod(meshClass, "SetTriangles", {"System.Int32[]", INT});
+    ok = ok && (meshColor || meshColor32) && (meshTriangles || meshSetTriangles);
+    meshDynamic = findMethod(meshClass, "MarkDynamic");
+    need(filterMesh, findMethod(filterClass, "set_sharedMesh", {"UnityEngine.Mesh"}));
+
+    need(textureCtor, findMethod(textureClass, ".ctor", {INT, INT, "UnityEngine.TextureFormat", BOOL}));
+    texturePixels = findMethod(textureClass, "SetPixels32", {"UnityEngine.Color32[]"});
+    if (!texturePixels) texturePixelsLevel = findMethod(textureClass, "SetPixels32", {"UnityEngine.Color32[]", INT});
+    if (!texturePixels && !texturePixelsLevel) textureRaw = byteClass ? findMethod(textureClass, "LoadRawTextureData", {"System.Byte[]"}) : nullptr;
+    if (!texturePixels && !texturePixelsLevel && !textureRaw) textureColors = findMethod(textureClass, "SetPixels", {"UnityEngine.Color[]"});
+    ok = ok && (texturePixels || texturePixelsLevel || textureRaw || textureColors);
+    textureApply = findMethod(textureClass, "Apply");
+    if (!textureApply) need(textureApply2, findMethod(textureClass, "Apply", {BOOL, BOOL}));
+    colorSpace = findMethod(findClass(kCore, "UnityEngine", "QualitySettings"), "get_activeColorSpace");
+    return ok;
 }
 
 }  // namespace
@@ -289,6 +353,8 @@ bool init() {
     clipCreate = findMethod(clip, "Create", {STR, INT, INT, INT, BOOL});
     clipSetData = findMethod(clip, "SetData", {"System.Single[]", INT});
     sourcePlay = findMethod(audioSourceClass, "PlayOneShot", {"UnityEngine.AudioClip", FLT});
+    panelReady = findPanel();
+    if (!panelReady) LOGI("the ImGui Menu isn't available in this version of the game");
     return ok;
 }
 
@@ -321,6 +387,7 @@ bool has(Need n) {
         case Need::Physics: return goAddComponent && rigidbodyClass && bodySetVel;
         case Need::Leave: return netLeave;
         case Need::Sounds: return localRig && handSound;
+        case Need::Panel: return panelReady;
         case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
     }
@@ -739,6 +806,105 @@ void Object::addPhysics(Vec3 velocity) {
     if (!isAlive(o)) return;
     auto* rb = call(goAddComponent, o, il2cpp::typeObject(rigidbodyClass));
     if (isAlive(rb)) call(bodySetVel, rb, velocity);
+}
+
+bool Panel::create(unsigned char const* pixels, int width, int height) {
+    auto* shader = findShader({"Sprites/Default", "UI/Default"});
+    if (!shader) { LOGE("no shader to draw the menu with"); return false; }
+    auto count = static_cast<size_t>(width) * static_cast<size_t>(height);
+    il2cpp::Ref texture(il2cpp::newObject(textureClass));
+    if (constexpr int kRgba32 = 4; true) call(textureCtor, texture.get(), width, height, kRgba32, false);
+    if (!isAlive(texture.get())) { LOGE("couldn't make the menu's picture"); return false; }
+    if (textureColors) {
+        il2cpp::Ref colors(il2cpp::newArray(colorClass, count));
+        auto* to = static_cast<Color*>(il2cpp::arrayData(colors.get()));
+        for (size_t i = 0; i < count; i++) to[i] = {pixels[i * 4] / 255.0f, pixels[i * 4 + 1] / 255.0f, pixels[i * 4 + 2] / 255.0f, pixels[i * 4 + 3] / 255.0f};
+        call(textureColors, texture.get(), colors.get());
+    } else {
+        il2cpp::Ref data(textureRaw ? il2cpp::newArray(byteClass, count * 4) : il2cpp::newArray(color32Class, count));
+        std::memcpy(il2cpp::arrayData(data.get()), pixels, count * 4);
+        if (texturePixels) call(texturePixels, texture.get(), data.get());
+        else if (texturePixelsLevel) call(texturePixelsLevel, texture.get(), data.get(), 0);
+        else call(textureRaw, texture.get(), data.get());
+    }
+    if (textureApply) call(textureApply, texture.get());
+    else call(textureApply2, texture.get(), false, false);
+
+    il2cpp::Ref material(il2cpp::newObject(materialClass));
+    call(materialCtor, material.get(), shader);
+    call(materialTexture, material.get(), texture.get());
+    call(materialQueue, material.get(), 4000);  // after everything else
+    mesh_ = il2cpp::Ref(il2cpp::newObject(meshClass));
+    call(meshCtor, mesh_.get());
+    call(meshDynamic, mesh_.get());
+
+    object_ = il2cpp::Ref(il2cpp::newObject(goClass));
+    call(goCtor, object_.get());
+    if (!isAlive(object_.get()) || !isAlive(mesh_.get()) || !isAlive(material.get())) { LOGE("couldn't make the menu"); return false; }
+    call(dontDestroy, nullptr, object_.get());
+    auto* filter = call(goAddComponent, object_.get(), il2cpp::typeObject(filterClass));
+    auto* renderer = call(goAddComponent, object_.get(), il2cpp::typeObject(meshRendererClass));
+    if (!isAlive(filter) || !isAlive(renderer)) { LOGE("couldn't show the menu"); return false; }
+    call(filterMesh, filter, mesh_.get());
+    call(rendererSetMaterial, renderer, material.get());
+    call(rendererOrder, renderer, 32000);
+    transform_ = il2cpp::Ref(call(goGetTransform, object_.get()));
+    return true;
+}
+bool Panel::alive() const { return isAlive(object_.get()) && isAlive(mesh_.get()); }
+
+void Panel::setMesh(PanelMesh const& m) {
+    auto* mesh = mesh_.get();
+    if (!isAlive(mesh)) return;
+    // Vertex colours are used as they are, so a game that lights in linear colour needs them converted.
+    static bool const linear = get<int>(colorSpace, nullptr).value_or(1) == 1;
+    static std::array<float, 256> const curve = [] {
+        std::array<float, 256> t{};
+        for (size_t i = 0; i < 256; i++) {
+            float v = static_cast<float>(i) / 255;
+            t[i] = !linear ? v : v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    auto fix = [](float v) { return curve[static_cast<size_t>(std::clamp(v, 0.0f, 1.0f) * 255 + 0.5f)]; };
+    // The lists only change size when the menu grows, so nothing new is made for the garbage collector.
+    auto ensure = [](il2cpp::Ref& r, C c, size_t n) {
+        if (il2cpp::arrayLength(r.get()) != n) r = il2cpp::Ref(il2cpp::newArray(c, n));
+        return r.get();
+    };
+    ensure(at_, vec3Class, m.at.size());
+    ensure(uv_, vec2Class, m.uv.size());
+    ensure(color_, meshColor ? colorClass : color32Class, m.color.size());
+    ensure(triangles_, intClass, m.triangles.size());
+    if (!at_.get() || !uv_.get() || !color_.get() || !triangles_.get()) return;
+    fill(at_.get(), m.at);
+    fill(uv_.get(), m.uv);
+    fill(triangles_.get(), m.triangles);
+    void* colors = il2cpp::arrayData(color_.get());
+    for (size_t i = 0; i < m.color.size(); i++) {
+        Color c{fix(m.color[i].r), fix(m.color[i].g), fix(m.color[i].b), m.color[i].a};
+        if (meshColor) static_cast<Color*>(colors)[i] = c;
+        else {
+            auto* to = static_cast<unsigned char*>(colors) + i * 4;
+            to[0] = static_cast<unsigned char>(c.r * 255 + 0.5f), to[1] = static_cast<unsigned char>(c.g * 255 + 0.5f);
+            to[2] = static_cast<unsigned char>(c.b * 255 + 0.5f), to[3] = static_cast<unsigned char>(c.a * 255 + 0.5f);
+        }
+    }
+    call(meshAt, mesh, at_.get());
+    call(meshUv, mesh, uv_.get());
+    call(meshColor ? meshColor : meshColor32, mesh, color_.get());
+    if (meshTriangles) call(meshTriangles, mesh, triangles_.get());
+    else call(meshSetTriangles, mesh, triangles_.get(), 0);
+}
+void Panel::setPose(Pose p, float scale) {
+    auto* t = transform_.get();
+    if (!isAlive(t)) return;
+    call(trSetPos, t, p.pos);
+    call(trSetRot, t, p.rot);
+    call(trSetScale, t, Vec3{scale, scale, scale});
+}
+void Panel::setVisible(bool on) {
+    if (auto* o = object_.get(); isAlive(o)) call(goSetActive, o, on);
 }
 
 }  // namespace game

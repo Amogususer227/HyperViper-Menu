@@ -26,7 +26,7 @@ MethodInfo const* updateMethod();  // GTPlayer.LateUpdate, called once per frame
 // only the mods that need it are unavailable.
 enum class Need {
     None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
-    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic
+    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic, Panel
 };
 bool has(Need n);
 
@@ -134,6 +134,27 @@ public:
 
 private:
     il2cpp::Ref object_, transform_, material_, label_;
+};
+
+// A flat window as triangles. All four lists are sized to be handed to Unity as they are.
+struct PanelMesh {
+    std::vector<Vec3> at;
+    std::vector<Vec2> uv;
+    std::vector<Color> color;
+    std::vector<int> triangles;
+};
+// What the ImGui Menu is drawn on.
+class Panel {
+public:
+    // `pixels` is width*height*4 bytes. False if this version of the game can't show it.
+    bool create(unsigned char const* pixels, int width, int height);
+    bool alive() const;
+    void setMesh(PanelMesh const& mesh);
+    void setPose(Pose p, float scale);
+    void setVisible(bool on);
+
+private:
+    il2cpp::Ref object_, transform_, mesh_, at_, uv_, color_, triangles_;
 };
 
 }  // namespace game

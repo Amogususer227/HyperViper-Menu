@@ -39,6 +39,10 @@ Result invoke(MethodInfo const* m, Il2CppObject* self, void** args = nullptr, bo
 // A System.Single[] holding `count` samples scaled to -1..1.
 Il2CppObject* newFloatArray(int16_t const* samples, size_t count);
 std::vector<float> readFloatArray(Il2CppObject* array);
+// C# arrays of simple values, such as Vector3[]
+Il2CppObject* newArray(Il2CppClass* element, size_t count);
+void* arrayData(Il2CppObject* array);
+size_t arrayLength(Il2CppObject* array);
 void writeField(Il2CppObject* obj, FieldInfo* f, void* value);
 void readField(Il2CppObject* obj, FieldInfo* f, void* out);
 Il2CppObject* readStaticObject(FieldInfo* f);

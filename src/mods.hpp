@@ -66,6 +66,7 @@ double frameWait(double now);
 
 struct MenuSettings {
     int theme = 0, size = 1, sound = 0, volume = 2, haptics = 1;
+    bool imgui = false;  // a window you point at instead of the menu in your hand
     bool rainbow = false, showFps = true, showList = true;
     bool rightHand = false, flip = false, outline = false, checkboxes = false, hidePointer = false, hidePages = false,
          hideTitle = false, hideLeave = false, hideSearch = false, hideReturn = false;

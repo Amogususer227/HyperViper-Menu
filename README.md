@@ -1,6 +1,6 @@
 # HyperViper Menu
 
-A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 15 categories, 394 mods
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 15 categories, 395 mods
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings. The magnifying glass opens
 a search with a keyboard, and the menu floats in front of you.
@@ -51,6 +51,8 @@ can't update launchers you already gave out.
 ## Controls
 
 - Hold **Y** (left controller) to show the menu on your left hand.
+- **ImGui Menu**, in Menu Settings, turns the menu into a window that floats in front of you. Press **Y** to open and close
+  it, point with your right hand, pull the trigger to click, scroll with the right stick and hold grip to move it.
 - Touch buttons with the small ball in front of your right hand. The side bars change page.
 - **Enabled**, at the top of the first page, lists what is on. Press one there to switch it off.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
@@ -82,6 +84,7 @@ There is also a version for games patched with scotland2: run `scripts/setup.ps1
 ## Files
 
 - `src/mods.cpp`: every mod and category
+- `src/imgui_menu.cpp`: draws the ImGui Menu, with [Dear ImGui](https://github.com/ocornut/imgui) in `src/imgui` (MIT license)
 - `src/mod.cpp`: draws the menu and runs the mods
 - `src/menu_state.hpp`: menu layout, themes, touch detection
 - `src/game.cpp`, `src/il2cpp.cpp`: everything that talks to the game

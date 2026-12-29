@@ -152,6 +152,10 @@ Il2CppObject* newFloatArray(int16_t const* samples, size_t count) {
     return array;
 }
 
+Il2CppObject* newArray(Il2CppClass* element, size_t count) { return element ? api.array_new(element, count) : nullptr; }
+void* arrayData(Il2CppObject* array) { return reinterpret_cast<char*>(array) + api.array_object_header_size(); }
+size_t arrayLength(Il2CppObject* array) { return array ? api.array_length(array) : 0; }
+
 std::vector<float> readFloatArray(Il2CppObject* array) {
     if (!array) return {};
     auto* data = reinterpret_cast<float*>(reinterpret_cast<char*>(array) + api.array_object_header_size());

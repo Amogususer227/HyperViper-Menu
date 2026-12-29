@@ -7,6 +7,7 @@
 #include <set>
 
 #include "game.hpp"
+#include "imgui_menu.hpp"
 #include "menu_state.hpp"
 #include "mod.hpp"
 #include "mods.hpp"
@@ -53,6 +54,7 @@ Quat torso;
 game::Torso bend;
 Quat seenTorso() { return rig.body.rot * (bending ? bend.body : Quat{}); }  // what everyone sees
 size_t peak = 0;
+struct { bool made = false, visible = false, works = true; Pose pose; float scale = 1; game::PanelMesh mesh; } panel;  // the ImGui Menu
 }  // namespace sim
 
 namespace game {
@@ -143,6 +145,16 @@ void Object::setColor(Color c) { if (alive()) object_.get()->color = c; }
 void Object::setVisible(bool on) { if (alive()) object_.get()->visible = on; }
 void Object::setText(std::string const& s) { if (alive()) object_.get()->text = s; }
 void Object::addPhysics(Vec3) {}
+bool Panel::create(unsigned char const* pixels, int w, int h) {
+    if (!sim::panel.works) return false;
+    std::ofstream("letters.raw", std::ios::binary).write(reinterpret_cast<char const*>(pixels), w * h * 4);
+    std::ofstream("letters.txt") << w << ' ' << h;
+    return sim::panel.made = true;
+}
+bool Panel::alive() const { return sim::panel.made; }
+void Panel::setMesh(PanelMesh const& m) { sim::panel.mesh = m; }
+void Panel::setPose(Pose p, float scale) { sim::panel.pose = p, sim::panel.scale = scale; }
+void Panel::setVisible(bool on) { sim::panel.visible = on; }
 }  // namespace game
 
 static double now = 1;
@@ -326,7 +338,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total >= 390);
+    CHECK(total == 395);  // README.md says how many
 }
 
 static void enableAll() {
@@ -1686,6 +1698,166 @@ static void testMenuSettings() {
 }
 
 // Saved mods wait until your player exists; before that there is nothing for them to change
+// The ImGui Menu, used the way you would: point, pull the trigger, scroll and grab
+static void aim(float x, float y) {
+    constexpr float k = 0.70710678f;
+    Quat rot = sim::panel.pose.rot;
+    Vec3 at{(x / imgui_menu::kWidth - 0.5f) * sim::panel.scale, (imgui_menu::kHeight / 2.0f - y) / imgui_menu::kWidth * sim::panel.scale, -0.4f};
+    sim::right = {sim::panel.pose.pos + rotate(rot, at), rot * inverse(Quat{k, 0, 0, k})};
+}
+static void click(float x, float y) {
+    aim(x, y);
+    sim::in.rightTrigger = 0; frames(8);
+    sim::in.rightTrigger = 1; frames(8);
+    sim::in.rightTrigger = 0; frames(8);
+}
+static void clickTab(int i) { click(140, 96.0f + 44 * static_cast<float>(i)); }
+static void clickRow(int i, float top = 102) { click(600, top + 30 + 68 * static_cast<float>(i)); }
+static void clickKey(char id) {
+    for (auto k : menu::kKeys) if (k.id == id) click(735 - k.y * 2225, 575 + (2 * menu::kKeyStep - k.z) / menu::kKeyStep * 58);
+}
+static void tapY() { sim::in.y = true; frames(3); sim::in.y = false; frames(3); }
+static void dumpWindow(char const* name) {
+    frames(40);
+    std::ofstream f(name, std::ios::binary);
+    auto put = [&f](auto const& v) {
+        auto n = static_cast<uint32_t>(v.size());
+        f.write(reinterpret_cast<char const*>(&n), 4);
+        f.write(reinterpret_cast<char const*>(v.data()), static_cast<std::streamsize>(n * sizeof v[0]));
+    };
+    put(sim::panel.mesh.at), put(sim::panel.mesh.uv), put(sim::panel.mesh.color), put(sim::panel.mesh.triangles);
+}
+static void testWindow() {
+    clean();
+    menuSettings = {};
+    Pose leftBefore = sim::left, rightBefore = sim::right, headBefore = sim::head;
+    sim::lobby = {true, true, "forest;DEFAULT;Infection;;"};
+    sim::in = {};
+    frames(5);
+    CHECK(!sim::panel.made);  // nothing is made while the setting is off
+    pressMod("ImGui Menu");
+    frames(5);
+    CHECK(sim::panel.visible && menuOpen);  // switching it on shows it
+    // In front of you, facing you
+    Vec3 to = sim::panel.pose.pos - sim::head.pos;
+    CHECK(length(to) > 0.7f && length(to) < 1 && dot(normalized(to), forward(sim::panel.pose.rot)) > 0.95f);
+    tapY(); CHECK(!sim::panel.visible && !menuOpen);
+    tapY(); CHECK(sim::panel.visible);
+    size_t objects = live.size();
+
+    // Fly is the first mod of the first category
+    clickTab(1);
+    int clicks = sim::clicks;
+    clickRow(0);
+    CHECK(named("Fly [A]").enabled && named("Fly [A]").running && sim::clicks == clicks + 1);
+    CHECK(live.size() <= objects + 3);
+    dumpWindow("window-mods.mesh");
+    clickTab(0);
+    dumpWindow("window-enabled.mesh");
+    clickRow(0);
+    CHECK(!named("Fly [A]").enabled);
+    CHECK(sim::panel.mesh.at.size() <= 65535);
+    for (int i : sim::panel.mesh.triangles) if (i < 0 || static_cast<size_t>(i) >= sim::panel.mesh.at.size()) { CHECK(!"triangle in range"); break; }
+    for (auto& v : sim::panel.mesh.at) if (std::fabs(v.x) > 0.501f || std::fabs(v.y) > 0.36f) { CHECK(!"inside the window"); break; }
+
+    // Every tab opens, and every row on it can be scrolled to without leaving the window
+    for (int i = 0; i < static_cast<int>(categories().size()) + 2; i++) {
+        clickTab(i);
+        aim(600, 400);
+        sim::in.rightStick = {0, -1}; frames(200); sim::in.rightStick = {};
+        for (auto& v : sim::panel.mesh.at) if (std::fabs(v.x) > 0.501f || std::fabs(v.y) > 0.36f) { CHECK(!"inside the window"); break; }
+    }
+
+    // The trigger and grip belong to the window while you point at it, and to mods when you don't
+    pressMod("Platforms [Grips]");
+    objects = live.size();
+    clickTab(1);
+    CHECK(live.size() <= objects + 1);
+
+    // Grip moves it; it stays where you leave it
+    aim(1000, 840);
+    frames(3);
+    Vec3 was = sim::panel.pose.pos;
+    sim::in.rightGrab = true; frames(3);
+    CHECK(live.size() <= objects + 1);  // no platform
+    sim::right.pos.x += 0.3f; frames(3);
+    CHECK(std::fabs((sim::panel.pose.pos - was).x - 0.3f) < 0.01f);
+    sim::in.rightGrab = false; frames(3);
+    sim::right.pos.x -= 0.3f; frames(3);
+    CHECK(std::fabs((sim::panel.pose.pos - was).x - 0.3f) < 0.01f);
+    pressMod("Platforms [Grips]");
+    // It comes along when you move, and back to you when you leave it behind
+    sim::pos = sim::pos + Vec3{0, 0, 2}, sim::head.pos.z += 2, sim::left.pos.z += 2, sim::right.pos.z += 2;
+    Vec3 there = sim::panel.pose.pos;
+    frames(3);
+    CHECK(length(sim::panel.pose.pos - there - Vec3{0, 0, 2}) < 0.01f);
+    sim::head.pos.x += 5; frames(3);
+    CHECK(length(sim::panel.pose.pos - sim::head.pos) < 1);
+    sim::head.pos.x -= 5; frames(3);
+
+    // Search
+    int search = static_cast<int>(categories().size()) + 1;
+    clickTab(search);
+    for (char c : {'H', 'A', 'L', 'O'}) clickKey(c);
+    dumpWindow("window-search.mesh");
+    sim::heard.clear();
+    clickKey(menu::kEnter);
+    CHECK(named("Halo").enabled && sim::heard.size() == 1);
+    clickRow(0, 166);
+    CHECK(!named("Halo").enabled);
+    clickKey(menu::kErase); clickKey(menu::kClear); clickKey(menu::kClose);
+
+    // A public lobby locks mods here too, but not settings
+    sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
+    frames(3);
+    clickTab(1);
+    clickRow(0);
+    CHECK(!named("Fly [A]").enabled && !anyOn());
+    dumpWindow("window-locked.mesh");
+    int leaves = sim::leaves;
+    click(1080, 53);
+    CHECK(sim::leaves == leaves + 1);
+    int settings = 0, row = -1;
+    for (size_t c = 0; c < categories().size(); c++)
+        if (categories()[c].name == "Menu Settings")
+            for (size_t m = 0; m < categories()[c].mods.size(); m++)
+                if (categories()[c].mods[m].name == "ImGui Menu") settings = static_cast<int>(c) + 1, row = static_cast<int>(m);
+    clickTab(settings);
+    dumpWindow("window-settings.mesh");
+    clickRow(row);
+    CHECK(!menuSettings.imgui && !sim::panel.visible && !menuOpen);  // and back to the one in your hand
+    sim::lobby = {true, true, "forest;DEFAULT;Infection;;"};
+    sim::in.y = true; frames(16);
+    CHECK(rowText(1) == "Fly" || rowText(1) == categories()[0].name);
+    sim::in = {}; frames(3);
+
+    // If the game can't show it, the normal menu is used
+    sim::missing = {game::Need::Panel};
+    menuSettings.imgui = true;
+    sim::in.y = true; frames(16);
+    CHECK(rowText(1) == categories()[0].name && !sim::panel.visible);
+    sim::in = {}; frames(3);
+    sim::missing.clear();
+    // Switched on again while the normal menu is searching
+    menuSettings.imgui = false; frames(3);
+    sim::in.y = true; frames(3); 
+    menuSettings.imgui = true; frames(3);
+    CHECK(sim::panel.visible);
+    sim::in = {}; frames(3);
+    // Making it fails
+    sim::panel.made = sim::panel.works = false;
+    frames(3);
+    CHECK(!menuOpen);
+    sim::in.y = true; frames(16);
+    CHECK(rowText(1) == categories()[0].name);
+    sim::in = {}; frames(3);
+    menuSettings = {};
+    named("ImGui Menu").enabled = false;
+    sim::left = leftBefore, sim::right = rightBefore, sim::head = headBefore;
+    frames(3);
+    clean();
+}
+
 static void testLateStart() {
     clean();
     std::remove("late.txt"); std::remove("late.txt.starting");
@@ -1760,6 +1932,7 @@ int main() {
     sim::in = {};
     frames(1);
     CHECK(live.empty());  // closing the menu leaves nothing behind
+    testWindow();  // last, because it ends with a game that can't show it
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures != 0;
 }

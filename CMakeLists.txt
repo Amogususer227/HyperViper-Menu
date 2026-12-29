@@ -7,7 +7,12 @@ if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Build with scripts/build.ps1, which sets up the Android NDK.")
 endif()
 
-add_library(mod-common OBJECT src/mod.cpp src/mods.cpp src/rig.cpp src/sound.cpp src/game.cpp src/il2cpp.cpp)
+add_library(mod-common OBJECT src/mod.cpp src/mods.cpp src/rig.cpp src/sound.cpp src/game.cpp src/il2cpp.cpp src/imgui_menu.cpp
+    src/imgui/imgui.cpp src/imgui/imgui_draw.cpp src/imgui/imgui_tables.cpp src/imgui/imgui_widgets.cpp)
+set_source_files_properties(src/imgui/imgui.cpp src/imgui/imgui_draw.cpp src/imgui/imgui_tables.cpp src/imgui/imgui_widgets.cpp
+    PROPERTIES COMPILE_OPTIONS "-w")
+# A menu must never close the game, so ImGui's own checks are left out
+target_compile_definitions(mod-common PRIVATE NDEBUG IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS)
 # For a game patched with scotland2.
 add_library(hyperviper-menu-scotland2 SHARED src/entry_scotland2.cpp)
 # Starts by itself, for any other way of loading a .so into the game.
@@ -27,7 +32,7 @@ set_target_properties(mod-common PROPERTIES POSITION_INDEPENDENT_CODE ON)
 foreach(target hyperviper-menu-scotland2 hyperviper-menu)
     target_link_options(${target} PRIVATE
         -s  # strip debug info, which contains paths from this PC
-        -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL)
+        -Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL -Wl,--gc-sections)
     target_link_libraries(${target} PRIVATE mod-common log)
 endforeach()
 

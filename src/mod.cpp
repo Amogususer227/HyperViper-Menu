@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "game.hpp"
+#include "imgui_menu.hpp"
 #include "log.hpp"
 #include "menu_state.hpp"
 #include "mods.hpp"
@@ -492,6 +493,12 @@ bool pressMod(Mod& mod, Frame& f) {
     return true;
 }
 
+void typeKey(char id) {
+    if (id == menu::kClear) query.clear();
+    else if (id == menu::kErase) { if (!query.empty()) query.pop_back(); }
+    else if (query.size() < menu::kMaxQuery) query += static_cast<char>(std::tolower(static_cast<unsigned char>(id)));
+}
+
 void onKey(int key, bool left, Frame& f) {
     char id = menu::kKeys[static_cast<size_t>(key)].id;
     keyboard.flash(key, f.time);
@@ -500,9 +507,7 @@ void onKey(int key, bool left, Frame& f) {
         auto found = foundMods();
         if (found.empty() || !pressMod(*found[0], f)) return;
     } else if (id == menu::kClose) search(false, f);
-    else if (id == menu::kClear) query.clear();
-    else if (id == menu::kErase) { if (!query.empty()) query.pop_back(); }
-    else if (query.size() < menu::kMaxQuery) query += static_cast<char>(std::tolower(static_cast<unsigned char>(id)));
+    else typeKey(id);
     if (id != menu::kEnter) foundPage = 0;
     view.dirty = keyboard.dirty = true;
 }
@@ -532,7 +537,190 @@ void onButton(int button, bool left, Frame& f) {
     view.dirty = keyboard.dirty = true;
 }
 
+// The ImGui Menu: a window that floats in front of you. You point at it with the hand that doesn't open it.
+class Window {
+public:
+    bool usable() const { return !failed_ && game::has(game::Need::Panel); }
+    bool isOpen() const { return open_; }
+
+    // Made before it's needed, so it opens the moment you press the button.
+    void prepare() {
+        if (failed_ || panel_.alive()) return;
+        static imgui_menu::Picture letters = imgui_menu::start();
+        failed_ = !panel_.create(letters.pixels, letters.width, letters.height);
+        if (failed_) LOGE("couldn't make the ImGui Menu, so the normal one is used");
+        else panel_.setVisible(false);
+    }
+    void open(Frame const& f) {
+        putHere(f);
+        open_ = true;
+        drawn_ = -1;
+        // A trigger or grip that is already held doesn't count
+        waitTrigger_ = waitGrip_ = true;
+        panel_.setVisible(true);
+    }
+    void close() {
+        open_ = dragging_ = false;
+        panel_.setVisible(false);
+        beam_.setVisible(false);
+    }
+
+    void update(Frame& f) {
+        prepare();
+        if (failed_) return close();
+        if (f.pressed(menuSettings.rightHand ? &game::Input::b : &game::Input::y)) open_ ? close() : open(f);
+        menuOpen = open_;
+        if (!open_) return;
+        if (length(f.pos + place_.pos - f.head.pos) > 3) putHere(f);  // left behind
+        float size = 0.7f * menu::kScales[static_cast<size_t>(menuSettings.size)];
+        auto pointer = point(f, size);
+        panel_.setPose(at(f), size);
+        if (drawn_ >= 0 && f.time - drawn_ < 1.0 / 36) return;
+        std::vector<Mod*> mods;
+        auto view = describe(f, mods);
+        auto did = imgui_menu::draw(pointer, view, drawn_ < 0 ? 0.016f : std::min(static_cast<float>(f.time - drawn_), 0.1f));
+        drawn_ = f.time;
+        imgui_menu::mesh(shape_);
+        panel_.setMesh(shape_);
+        bool left = menuSettings.rightHand;
+        if (did.tab >= 0) {
+            tab_ = did.tab;
+            query.clear();
+            feedback(left);
+        } else if (did.leave) {
+            game::leaveLobby();
+            feedback(left);
+        } else if (did.key) {
+            feedback(left, true);
+            if (did.key == menu::kClose) { tab_ = kEnabledTab; query.clear(); }
+            else if (did.key != menu::kEnter) typeKey(did.key);
+            else if (auto found = foundMods(); !found.empty()) pressMod(*found[0], f);
+        } else if (did.row >= 0 && did.row < static_cast<int>(mods.size()) && pressMod(*mods[static_cast<size_t>(did.row)], f)) feedback(left);
+    }
+
+private:
+    Pose at(Frame const& f) const { return {f.pos + place_.pos, place_.rot}; }
+    void putHere(Frame const& f) {
+        Vec3 ahead = flat(forward(f.head.rot));
+        if (length(ahead) < 0.5f) ahead = {0, 0, 1};  // looking straight up or down
+        place_ = {f.head.pos + ahead * 0.85f + Vec3{0, -0.05f, 0} - f.pos, lookAlong(ahead)};
+        dragging_ = false;
+    }
+
+    // Where the hand points on the window, and moving it with grip
+    imgui_menu::Pointer point(Frame& f, float size) {
+        using namespace imgui_menu;
+        bool left = menuSettings.rightHand;
+        constexpr Quat kFingers{menu::kHalf, 0, 0, menu::kHalf};  // turns the hand's forward to where it faces, see pointing()
+        Pose hand = left ? f.left : f.right;
+        hand.rot = hand.rot * kFingers;
+        bool &grab = left ? f.in.leftGrab : f.in.rightGrab, held = grab;
+        float &trigger = left ? f.in.leftTrigger : f.in.rightTrigger, pull = trigger;
+        if (!held) waitGrip_ = false;
+        if (pull < 0.5f) waitTrigger_ = false;
+        if (dragging_) {
+            if (held) {
+                Pose to = hand * inHand_;
+                place_ = {to.pos - f.pos, lookAlong(forward(to.rot))};
+            } else dragging_ = false;
+        }
+        Pose window = at(f);
+        Pointer p;
+        Vec3 from = rotate(inverse(window.rot), hand.pos - window.pos), d = rotate(inverse(window.rot), forward(hand.rot));
+        float t = d.z > 0.01f ? -from.z / d.z : -1;
+        Vec3 hit = (from + d * t) * (1 / size);
+        p.x = (hit.x + 0.5f) * kWidth;
+        p.y = kHeight * 0.5f - hit.y * kWidth;
+        p.on = t > 0 && t < 5 && p.x >= 0 && p.x <= kWidth && p.y >= 0 && p.y <= kHeight;
+        p.down = pull > 0.5f && !dragging_ && !waitTrigger_;
+        p.scroll = (left ? f.in.leftStick : f.in.rightStick).y;
+        bool show = p.on && !menuSettings.hidePointer;
+        if (show && !beam_.alive()) beam_ = Object::shape(Shape::Cube, {}, {}, false);
+        beam_.setVisible(show);
+        if (show) {
+            beam_.setColor(menu::kThemes[static_cast<size_t>(menuSettings.theme)].on);
+            beam_.setSize({0.004f, 0.004f, t});
+            beam_.setPose({hand.pos + forward(hand.rot) * (t / 2), hand.rot});
+        }
+        if (p.on && !dragging_ && held && !waitGrip_) {
+            dragging_ = true;
+            Quat back = inverse(hand.rot);
+            inHand_ = {rotate(back, window.pos - hand.pos), back * window.rot};
+        }
+        if (!p.on && held) waitGrip_ = true;  // grabbing something else first and then moving over the window doesn't take it
+        if (!p.on && pull > 0.5f) waitTrigger_ = true;
+        if (p.on || dragging_) grab = false, trigger = 0;  // these are for the window now, not for mods
+        return p;
+    }
+
+    imgui_menu::View describe(Frame const& f, std::vector<Mod*>& mods) {
+        imgui_menu::View v;
+        for (int i = 0; i <= static_cast<int>(categories().size()); i++) v.tabs.push_back(mainRow(i));
+        int find = static_cast<int>(v.tabs.size());
+        if (!menuSettings.hideSearch) v.tabs.push_back("Search");
+        tab_ = std::min(tab_, static_cast<int>(v.tabs.size()) - 1);
+        v.tab = tab_;
+        v.searching = tab_ == find;
+        v.query = query;
+        if (v.searching) mods = foundMods();
+        else {
+            nav.category = categoryAt(tab_);
+            mods = openMods();
+            nav.back();
+        }
+        for (auto* m : mods) {
+            imgui_menu::Row r;
+            r.kind = m->kind == Mod::Toggle ? r.Toggle : m->kind == Mod::Action ? r.Action : r.Choice;
+            r.name = m->name;
+            if (m->kind == Mod::Choice) r.value = m->options[static_cast<size_t>(*m->value)];
+            r.on = m->enabled;
+            r.id = m;
+            if (!game::has(m->need)) r.note = "Not in this version of the game";
+            else if (!unlocked(*m)) r.note = "Locked in this lobby";
+            r.usable = r.note.empty();
+            v.rows.push_back(std::move(r));
+        }
+        v.empty = v.searching ? "No results found" : "Nothing is on yet";
+        if (f.time - statusAt_ > (menuSettings.slowFps ? 3 : 0.5) || shownLobby_ != lobby) {
+            statusAt_ = f.time;
+            shownLobby_ = lobby;
+            status_ = lobbyText(lobby);
+            if (menuSettings.showFps) status_ += "   " + std::to_string(static_cast<int>(fps + 0.5f)) + " fps";
+        }
+        v.status = status_;
+        v.locked = !modsAllowed(lobby);
+        v.canLeave = game::has(game::Need::Leave) && !menuSettings.hideLeave;
+        auto const& theme = menu::kThemes[static_cast<size_t>(menuSettings.theme)];
+        v.top = panelColor(f.time, 0), v.bottom = panelColor(f.time, 1);
+        v.off = theme.off, v.on = theme.on;
+        v.text = menuSettings.rainbowText ? rainbow(static_cast<float>(f.time) * 0.25f) : theme.text;
+        return v;
+    }
+
+    game::Panel panel_;
+    game::PanelMesh shape_;
+    Object beam_;
+    Pose place_, inHand_;  // measured from the player, and from the hand that moves it
+    bool open_ = false, failed_ = false, dragging_ = false, waitTrigger_ = false, waitGrip_ = false;
+    int tab_ = 1;
+    double drawn_ = -1, statusAt_ = -100;
+    Lobby shownLobby_ = Lobby::Unknown;
+    std::string status_;
+} window;
+
 void updateMenu(Frame& f) {
+    static bool windowed = menuSettings.imgui;
+    if (menuSettings.imgui && window.usable()) {
+        if (searching) search(false, f);
+        if (view.open()) view.close();
+        window.prepare();
+        if (!windowed) window.open(f);  // just switched on, so show it
+        windowed = true;
+        window.update(f);
+        if (window.usable()) return;
+    }
+    if (windowed) { window.close(); query.clear(); view.dirty = true; }
+    windowed = false;
     bool onRight = menuSettings.rightHand;
     auto button = onRight ? &game::Input::b : &game::Input::y;
     if (searching) {  // stays open by itself; the menu button brings it back in front of you

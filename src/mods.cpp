@@ -1234,6 +1234,7 @@ std::vector<Category> build() {
 
     all.push_back({"Menu Settings", {
         action("Turn Everything Off", Need::None, [](Frame&) { turnAllOff(); }),
+        flag<&menuSettings.imgui>("ImGui Menu", Need::Panel),
         choice("Theme", &menuSettings.theme, {"HyperViper", "ii Orange", "Midnight", "Ocean", "Forest", "Bubblegum", "Blood", "Grape", "Hacker"}),
         flag<&menuSettings.rainbow>("Rainbow Menu"),
         choice("Menu Size", &menuSettings.size, {"Small", "Normal", "Big"}),
