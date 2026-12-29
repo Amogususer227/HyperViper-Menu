@@ -6,7 +6,6 @@
 #include <vector>
 
 #include "il2cpp.hpp"
-#include "lobby_gate.hpp"
 #include "math.hpp"
 
 namespace game {
@@ -30,7 +29,6 @@ enum class Need {
 };
 bool has(Need n);
 
-LobbyInfo lobbyInfo();
 std::optional<Input> input();
 std::optional<Pose> hand(bool left);
 std::optional<Pose> head();
@@ -105,7 +103,7 @@ void playClick(int sound, float volume);
 // One of the game's own sounds, from your hand. Only you hear it.
 void playGameSound(int id, bool left, float volume);
 
-// Your microphone. Empty when the game isn't using one, such as outside a lobby.
+// Your microphone. Empty when the game isn't using it.
 std::optional<bool> micRecording();
 void setMicRecording(bool on);
 void restartMic();

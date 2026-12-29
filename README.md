@@ -4,9 +4,8 @@ A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 15 
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings.
 
-It works **only in private and modded lobbies, or when you aren't in a lobby**. In a public lobby, or
-if the lobby can't be checked, every mod is paused except your microphone settings. Mods change only your own player and what you
-see; none of them target other players. Modding can still get your account banned.
+Mods run without lobby-based restrictions. They change only your own player and what you see; none of
+them target other players. Modding can still get your account banned.
 
 ## HyperViper Launcher
 
@@ -51,12 +50,11 @@ can't update launchers you already gave out.
 - **Enabled**, at the top of the first page, lists what is on. Press one there to switch it off.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
 - **Sound** plays the game's own sounds. Only you hear them.
-- **Microphone** works in every lobby, so your microphone stays muted when you want it to.
+- **Microphone** stays muted when you want it to.
 - **Return** goes back to the categories. **Disconnect** leaves the lobby.
 - The button a mod uses is in its name: A, B, X, LT/RT (triggers), LG/RG (grips), LS/RS (sticks).
 
-Joining a public lobby pauses every mod, removes what you built and restores your settings. The mods
-come back when you leave it. What you switch on is saved in the game's own folder
+What you switch on is saved in the game's own folder
 (`files/hyperviper-menu.txt`). If the game closes within 10 seconds of the mods coming on, they stay
 off next time in case one of them crashed it.
 
@@ -81,7 +79,6 @@ There is also a version for games patched with scotland2: run `scripts/setup.ps1
 - `src/mods.cpp`: every mod and category
 - `src/mod.cpp`: draws the menu and runs the mods
 - `src/menu_state.hpp`: menu layout, themes, touch detection
-- `src/lobby_gate.hpp`: decides whether mods may run
 - `src/game.cpp`, `src/il2cpp.cpp`: everything that talks to the game
 - `src/sounds.hpp`: click sounds, as audio data
 - `launcher/`: the headset app, and its tests

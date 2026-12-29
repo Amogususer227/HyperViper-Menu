@@ -28,7 +28,7 @@ struct Mod {
     int* value = nullptr;             // Choice: index into `options`
     std::vector<char const*> options;
     bool enabled = false;             // you switched it on; remembered and saved
-    bool running = false;             // it is on and the lobby allows it
+    bool running = false;             // it is on and active in the game
 
     std::string label() const;
 };
@@ -36,7 +36,7 @@ struct Mod {
 struct Category {
     std::string name;
     std::vector<Mod> mods;
-    bool alwaysAllowed = false;  // menu settings, which work in any lobby
+    bool alwaysAllowed = false;
 };
 
 std::vector<Category>& categories();
@@ -47,7 +47,7 @@ void resumeMods();
 // Reads what was saved last time and saves to the same file from then on.
 // `oldPath` is used if there is nothing at `path` yet (the menu's name before it was renamed).
 void loadMods(std::string const& path, std::string const& oldPath = "");
-void tickMods(Frame& f);     // only call when the lobby allows mods
+void tickMods(Frame& f);
 
 // Predictions: moves your hands ahead of where they are going, by speed. It must happen before
 // the game moves you, and is undone straight after so it can't add up.

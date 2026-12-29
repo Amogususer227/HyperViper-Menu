@@ -5,5 +5,5 @@
 
 Category soundCategory();
 Category micCategory();
-// Every frame, in any lobby, so a muted microphone stays muted wherever you go.
+// Every frame, so a muted microphone stays muted wherever you go.
 void micFrame(Frame& f);

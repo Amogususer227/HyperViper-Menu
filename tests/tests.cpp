@@ -26,7 +26,6 @@ Il2CppObject* Ref::get() const { return reinterpret_cast<Il2CppObject*>(handle_)
 }  // namespace il2cpp
 
 namespace sim {
-LobbyInfo lobby{true, true, "forest;DEFAULT;Infection;;"};
 game::Input in{};
 Pose head{{0, 2, 0}, {}}, left{{-0.3f, 1.7f, 0.4f}, {}}, right{{5, 5, 5}, {}};
 Vec3 vel, pos{0, 1, 0};
@@ -55,7 +54,6 @@ size_t peak = 0;
 
 namespace game {
 bool has(Need n) { return !sim::missing.contains(n); }
-LobbyInfo lobbyInfo() { return sim::lobby; }
 std::optional<Input> input() { return sim::loaded ? std::optional(sim::in) : std::nullopt; }
 std::optional<Pose> hand(bool l) { return l ? sim::left : sim::right; }
 std::optional<Pose> head() { return sim::head; }
@@ -212,28 +210,6 @@ static bool restored() {
            sim::quality[1] == 0 && sim::quality[2] == 4 && !sim::frozen && !sim::fog && !sim::weather && !sim::bright;
 }
 
-static void testLobby() {
-    auto lobby = [](LobbyInfo i) { return classifyLobby(i); };
-    std::string normal = "forest;DEFAULT;Infection;;";
-    CHECK(lobby({}) == Lobby::Unknown);
-    CHECK(lobby({false, {}, {}}) == Lobby::NotInRoom);
-    CHECK(lobby({true, false, normal}) == Lobby::Public);
-    CHECK(lobby({true, true, normal}) == Lobby::Private);
-    CHECK(lobby({true, true, {}}) == Lobby::Private);
-    CHECK(lobby({true, false, "forest;MODDED_DEFAULT;Infection;;"}) == Lobby::Modded);
-    CHECK(lobby({true, false, "forest;DEFAULT;MODDED_Infection;;"}) == Lobby::Modded);
-    // Marker in the wrong field, or an unexpected format, must not unlock anything
-    CHECK(lobby({true, false, "forest;DEFAULT;Infection;MODDED_;"}) == Lobby::Public);
-    CHECK(lobby({true, false, "MODDED_;DEFAULT;Infection;;"}) == Lobby::Public);
-    CHECK(lobby({true, false, "MODDED_"}) == Lobby::Public);
-    // Failed lookups stay locked
-    CHECK(lobby({true, {}, normal}) == Lobby::Unknown);
-    CHECK(lobby({true, false, {}}) == Lobby::Unknown);
-    CHECK(!modsAllowed(Lobby::Unknown) && !modsAllowed(Lobby::Public) && modsAllowed(Lobby::NotInRoom));
-    CHECK(lobby({true, true, "forest;DEFAULT;Casual;;"}) == Lobby::Private);
-    CHECK(lobby({true, false, "forest;DEFAULT;Casual;;"}) == Lobby::Public);
-}
-
 static void testLayout() {
     CHECK(length(rotate(menu::kTextRot, {0, 0, -1}) - Vec3{1, 0, 0}) < 1e-5f);  // text faces out
     CHECK(length(rotate(menu::kTextRot, {0, 1, 0}) - Vec3{0, 0, 1}) < 1e-5f);   // and is upright
@@ -334,41 +310,6 @@ static void testLock() {
     frames(72 * 20);  // 20 seconds of everything at once
     std::printf("most objects at once: %zu\n", sim::peak);
     CHECK(sim::peak < 900);
-    // Every way of losing permission must switch everything off and undo it at once
-    LobbyInfo const denied[]{{true, false, "forest;DEFAULT;Infection;;"}, {true, false, "forest;DEFAULT;Casual;;"}, {}, {true, {}, {}}, {true, false, {}}};
-    for (auto const& lobby : denied) {
-        sim::lobby = {true, true, "x"};
-        frames(1);
-        enableAll();
-        frames(5);
-        CHECK(anyOn());
-        sim::lobby = lobby;
-        frames(1);
-        CHECK(!anyOn() && restored() && live.empty());
-        int changes = sim::changes;
-        frames(72);
-        CHECK(sim::changes == changes && live.empty());
-    }
-    // In a public lobby the buttons do nothing, except menu settings
-    sim::lobby = denied[0];
-    sim::in = {};
-    touch(1);
-    int changes = sim::changes;
-    for (int row = 0; row < menu::kRows; row++) touch(row);
-    CHECK(!anyOn() && sim::changes == changes);
-    dump("menu-locked.tsv");
-    touch(menu::kBack);
-    sim::lobby = {true, true, "x"};
-    frames(2);
-    CHECK(anyOn());  // leaving the public lobby brings them back
-    sim::lobby = {false, {}, {}};
-    frames(2);
-    CHECK(anyOn());  // and they work outside a lobby
-    turnAllOff();
-    CHECK(!anyOn() && restored());
-    sim::lobby = {true, true, "x"};
-    frames(2);
-    CHECK(!anyOn());
 }
 
 static void testPredictions() {
@@ -393,18 +334,13 @@ static void testPredictions() {
         return ahead;
     };
     sim::in = {};
-    sim::lobby = {true, true, "x"};
     frames(2);
     CHECK(length(swing()) == 0);  // off
     toggle();
     Vec3 ahead = swing();
     std::printf("4 m/s hand, High (2x): %.3f m ahead\n", double(ahead.z));
     CHECK(std::fabs(ahead.z - 4 * 0.05f) < 0.01f && std::fabs(ahead.y) < 0.01f);
-    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
-    CHECK(length(swing()) == 0);  // public: off from the very first frame
-    CHECK(!mod->running && mod->enabled);
     toggle();
-    sim::lobby = {true, true, "x"};
     frames(2);
     sim::hands[1] = start;
     sim::hands[0] = {0.3f, 1.7f, 0.4f};
@@ -436,12 +372,6 @@ static void testRate() {
         std::printf("%s: screen %g, %.1f fps\n", mod->label().c_str(), double(sim::rate), got);
         CHECK(sim::rate == c.screen && std::fabs(got - double(c.fps)) < 1.5);
     }
-    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
-    frames(1);
-    CHECK(sim::rate == 90 && frameWait(1) == 0);  // public: back to normal
-    sim::lobby = {true, true, "x"};
-    frames(2);
-    CHECK(mod->label() == "Hz: 30" && frameWait(1e6) >= 0 && frameWait(1e6) > 0.03);  // and 30 again after
     turnAllOff();
     CHECK(*mod->value == 0 && sim::rate == 90);
 }
@@ -460,7 +390,6 @@ static std::string onScreen() {  // the enabled mods list: the text ahead of you
 }
 // As if the game closed and the mod was loaded again
 static void restart() {
-    sim::lobby = {};
     frames(1);
     for (auto& c : categories()) for (auto& m : c.mods) {
         if (m.running) { if (m.off) m.off(); m.running = false; }
@@ -474,7 +403,6 @@ static void testSaving() {
     std::remove("save.txt"); std::remove("save.txt.starting");
     sim::in = {};
     loadMods("save.txt");
-    sim::lobby = {false, {}, {}};
     frames(2);
     CHECK(onScreen().empty());
     pressMod("Halo"); pressMod("Low Gravity"); pressMod("Pico 4 Physics"); pressMod("Theme"); pressMod("Hz"); pressMod("Rainbow Menu");
@@ -483,9 +411,7 @@ static void testSaving() {
     pressMod("Predictions");  // replaces Pico hands
     CHECK(!named("Pico 4 Physics").enabled && named("Predictions").running);
     pressMod("Pico 4 Physics");
-    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
     frames(1);
-    CHECK(!anyOn() && onScreen().empty() && live.empty());
 
     auto theme = named("Theme").label();
     restart();
@@ -496,22 +422,17 @@ static void testSaving() {
     CHECK(named("Theme").label() == theme && named("Hz").label() == "Hz: 144" && menuSettings.rainbow);
     CHECK(!named("Predictions").enabled);
     CHECK(!anyOn());
-    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
     frames(5);
-    CHECK(!anyOn() && !exists("save.txt.starting"));  // saved mods stay off in a public lobby
-    sim::lobby = {false, {}, {}};
     frames(2);
     CHECK(onScreen() == "Pico 4 Physics\nLow Gravity\nHalo" && exists("save.txt.starting"));
     frames(72 * 11);
     CHECK(!exists("save.txt.starting"));
 
     // Closed within 10 seconds of the mods coming on: they stay off once, settings stay
-    restart(); loadMods("save.txt"); sim::lobby = {false, {}, {}}; frames(5);
+    restart(); loadMods("save.txt"); frames(5);
     std::ofstream("save.txt.starting").put('x');
     for (auto& c : categories()) for (auto& m : c.mods) { if (m.running && m.off) m.off(); m.running = m.enabled = false; }
-    sim::lobby = {}; 
     loadMods("save.txt");
-    sim::lobby = {true, true, "x"}; frames(5);
     CHECK(!anyOn() && named("Theme").label() == theme);
     pressMod("Hide Enabled Mods List"); pressMod("Halo"); frames(2);
     CHECK(onScreen().empty() && named("Halo").running);
@@ -540,7 +461,6 @@ static void testSaving() {
 
 // Pico hands: ahead of a swing, and gliding past the stop
 static void testPico() {
-    sim::lobby = {true, true, "x"};
     frames(2);
     pressMod("Pico 4 Physics");
     float lead = 0, glide = 0;
@@ -564,7 +484,6 @@ static void clean() {
     sim::in = {};
     sim::vel = {};
     sim::touching = false;
-    sim::lobby = {true, true, "x"};
     frames(2);
 }
 
@@ -580,9 +499,7 @@ static void testSpeed() {
     frames(2);
     CHECK(sim::used[0] == 14);
     sim::gameSpeed = 6.5f;
-    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
     frames(1);
-    CHECK(sim::used[0] == 6.5f);  // public: off from the very first frame
     clean();
     pressMod("Grip Speed Boost [RG]");
     frames(2);
@@ -621,7 +538,6 @@ static void testNewMods() {
     pressMod("Noclip [RT]"); frames(1);
     CHECK(sim::collisions);
     pressMod("Noclip [RT]"); frames(2);
-    sim::lobby = {}; frames(1);
     CHECK(sim::collisions);
     clean(); fresh();
 
@@ -714,14 +630,11 @@ static void testRig() {
             if (rigOff() > 1e-3f) { CHECK(!"not put back"); std::printf("  %s\n", m.name.c_str()); }
             sim::head = {{0, 2, 0}, yaw(0.4f)};
         }
-        // Public lobby: back to normal within one frame, and it stays that way
         pressMod("Lay Down"); pressMod("T Pose [A]"); pressMod("Spin Head Y"); pressMod("Ghost [A]");
         sim::in.a = true;
         frames(5);
         CHECK(rigOff() > 0.5f);
-        sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
         frames(1);
-        if (first) CHECK(rigOff() < 0.02f);
         frames(2);
         CHECK(rigOff() < 1e-3f);
         clean();
@@ -840,8 +753,6 @@ static void testSound() {
     CHECK(!named("Wolf Sound Spam [RG]").enabled);
     for (size_t i = 0; i < sim::heard.size(); i++) CHECK(sim::heard[i].first == 48 || sim::heard[i].first == 50);
     CHECK(sim::heard.size() > 5 && sim::heard[0] != sim::heard[1]);
-    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"}; frames(1); sim::heard.clear(); frames(72);
-    CHECK(sim::heard.empty());
     clean();
     while (named("Custom Sound ID").label() != "Custom Sound ID: 0") pressMod("Sound ID -1");
     pressMod("Sound ID -1"); CHECK(named("Custom Sound ID").label() == "Custom Sound ID: 339");
@@ -856,12 +767,7 @@ static void testSound() {
     auto see = [] { for (auto* o : live) if (o->isText && o->text.rfind("MIC", 0) == 0) return o->text; return std::string(); };
     pressMod("Mute Microphone"); frames(2);
     CHECK(!sim::recording && see() == "MIC OFF");
-    LobbyInfo const publicLobby{true, false, "forest;DEFAULT;Casual;;"};
-    sim::lobby = publicLobby; frames(5);
-    CHECK(!sim::recording && see() == "MIC OFF");  // a public lobby must not switch it back on
     sim::micThere = false; frames(3); sim::micThere = true; sim::recording = true; frames(1);
-    CHECK(!sim::recording);  // nor a new lobby, which starts it again
-    sim::lobby = {true, true, "x"}; frames(2);
     int restarts = sim::restarts;
     pressMod("Reload Microphone"); pressMod("Low Quality Microphone"); frames(200);
     CHECK(!sim::recording && sim::restarts == restarts && sim::mic.rate == 8000);  // nor a restart
@@ -880,7 +786,6 @@ static void testSound() {
     CHECK(sim::mic.rate == 16000 && sim::mic.bits == 20000);
     pressMod("VRChat Mic Indicators [B]"); frames(2);
     CHECK(see() == "MIC ON");
-    sim::lobby = publicLobby; frames(2);
     sim::in.b = true; frames(10); sim::in.b = false; frames(2);
     CHECK(!sim::recording && see() == "MIC OFF");  // works everywhere
     sim::in.b = true; frames(10); sim::in.b = false; frames(2);
@@ -913,12 +818,6 @@ static void testEnabledTab() {
     CHECK(rowText(0) == "Compass" && rowText(1).empty());
     touch(0);  // the last one on page 2: back to page 1
     CHECK(!named("Compass").enabled && rowText(7) == "Fireflies");
-    // Locked in a public lobby, like everything else
-    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
-    frames(2);
-    touch(0);
-    CHECK(named("Speed Boost").enabled && !anyOn());
-    sim::lobby = {true, true, "x"};
     touch(menu::kBack);
     clean();
 }
@@ -980,7 +879,6 @@ static void testLateStart() {
     restart();
     loadMods("late.txt");
     sim::loaded = false;
-    sim::lobby = {false, {}, {}};
     int changes = sim::changes;
     frames(20);
     CHECK(!anyOn() && sim::changes == changes);
@@ -1007,7 +905,6 @@ static void testMissing() {
 }
 
 int main() {
-    testLobby();
     testLayout();
     frames(3);
     testEveryMod();

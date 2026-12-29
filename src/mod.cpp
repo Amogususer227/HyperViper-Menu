@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Draws the menu and runs the mods, only in private and modded lobbies.
+// Draws the menu and runs the mods.
 #include "mod.hpp"
 
 #include <unistd.h>
@@ -26,10 +26,9 @@ using game::Object, game::Shape;
 
 menu::Navigator nav;
 menu::Finger finger;
-Lobby lobby = Lobby::Unknown;
 float fps = 72;
 
-bool active = false;  // mods are allowed and you are fully in the game
+bool active = false;
 
 // The main list is the Enabled tab, then the categories.
 constexpr int kEnabledTab = 0;
@@ -56,7 +55,7 @@ int itemCount() {
     return static_cast<int>(nav.category < 0 ? categories().size() + 1 : openMods().size());
 }
 bool unlocked() {
-    return modsAllowed(lobby) || (nav.category > kEnabledTab && openCategory().alwaysAllowed);
+    return true;
 }
 
 // Applies the text settings. Anything in <angle brackets> is formatting and stays as it is.
@@ -110,8 +109,9 @@ public:
         dirty = false;
         if (now - statusAt_ > 0.5) {
             statusAt_ = now;
-            std::string s = lobbyText(lobby);
-            if (menuSettings.showFps) s = "FPS: " + std::to_string(static_cast<int>(fps + 0.5f)) + "   " + s;
+            std::string s = menuSettings.showFps
+                ? "FPS: " + std::to_string(static_cast<int>(fps + 0.5f))
+                : "";
             status_.setText(styled(s));
         }
 
@@ -288,14 +288,14 @@ void modFrame() {
 }
 
 void beforeMovement(double now) {
-    if (!active || !modsAllowed(classifyLobby(game::lobbyInfo()))) return;
+    if (!active) return;
     auto in = game::input();
     changeMovement(in && in->rightGrab);
     if (predictionsOn()) predictHands(now);
 }
 
 void beforeRig() { restoreRig(); }
-static bool allowedNow() { return active && modsAllowed(classifyLobby(game::lobbyInfo())); }
+static bool allowedNow() { return active; }
 void afterRig() {
     if (allowedNow()) poseRig();
 }
@@ -313,23 +313,10 @@ void modFrame(double now) {
     float dt = last < 0 ? 0.014f : std::clamp(static_cast<float>(now - last), 0.001f, 0.05f);
     last = now;
     fps += (1 / dt - fps) * 0.05f;
-    
-    // Checked every frame, so mods stop as soon as the lobby isn't allowed.
-    Lobby current = classifyLobby(game::lobbyInfo());
-    if (current != lobby) {
-        LOGI("lobby: %s", lobbyText(current));
-        lobby = current;
-        view.dirty = true;
-    }
-    if (active && !modsAllowed(lobby)) {
-        active = false;
-        pauseMods();
-    }
-
     auto in = game::input();
     auto left = game::hand(true), right = game::hand(false), head = game::head();
     if (!in || !left || !right || !head) return;
-    if (!active && modsAllowed(lobby)) {  // not before you're fully in the game, or there'd be nothing to change yet
+    if (!active) {  // not before you're fully in the game, or there'd be nothing to change yet
         active = true;
         resumeMods();
     }

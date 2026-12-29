@@ -384,7 +384,7 @@ Props<6> tail;
 
 // ---- HUD ----
 Object hudText;
-bool hudSpeed, hudHeight, hudFps, hudClock, hudLobby, hudTravel, hudCompass, hudTimer, hudCoords, hudPlaytime,
+bool hudSpeed, hudHeight, hudFps, hudClock, hudTravel, hudCompass, hudTimer, hudCoords, hudPlaytime,
     hudFrames, hudFrameTime, hudAverage, hudMemory;
 struct { double start = -1; long frames = 0; } session;
 double timerStart = 0;
@@ -400,7 +400,7 @@ long memoryUsed() {
 void hud(Frame& f) {
     static Every ready;
     static int shown = 0;
-    int lines = hudSpeed + hudHeight + hudFps + hudClock + hudLobby + hudTravel + hudCompass + hudTimer + hudCoords + hudPlaytime +
+    int lines = hudSpeed + hudHeight + hudFps + hudClock + hudTravel + hudCompass + hudTimer + hudCoords + hudPlaytime +
                 hudFrames + hudFrameTime + hudAverage + hudMemory;
     if (!lines) { hudText.destroy(); return; }
     float height = std::max(0.06f, 0.022f * static_cast<float>(lines));  // grows, so the text stays readable
@@ -425,7 +425,6 @@ void hud(Frame& f) {
         auto* now = std::localtime(&t);
         line("%02d:%02d", now->tm_hour, now->tm_min);
     }
-    if (hudLobby) line("%s", lobbyText(classifyLobby(game::lobbyInfo())));
     if (hudTravel) line("Travelled %.0f m", travelled);
     if (hudCompass) {
         constexpr char const* names[]{"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
@@ -895,7 +894,7 @@ std::vector<Category> build() {
 
     all.push_back({"Info Display", {
         flag<&hudSpeed>("Speed"), flag<&hudHeight>("Height"), flag<&hudFps>("FPS"), flag<&hudClock>("Clock"),
-        flag<&hudLobby>("Lobby Type"), flag<&hudTravel>("Distance Travelled"), flag<&hudCompass>("Compass"),
+        flag<&hudTravel>("Distance Travelled"), flag<&hudCompass>("Compass"),
         toggle("Stopwatch", Need::None, nullptr, clearFlag<&hudTimer>, [] { hudTimer = true; timerStart = clock_; }),
         flag<&hudCoords>("Coordinate Overlay"), flag<&hudPlaytime>("Playtime Overlay"), flag<&hudFrames>("Frame Counter Overlay"),
         flag<&hudFrameTime>("Frametime Counter"), flag<&hudAverage>("Average FPS Counter"), flag<&hudMemory>("Memory Overlay"),
