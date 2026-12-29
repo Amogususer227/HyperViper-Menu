@@ -720,6 +720,21 @@ static void testRig() {
     sim::rigFirst = true;
     sim::bendFirst = false;
 
+    for (auto n : {"Double Rig", "Double Orbit Rig", "Flash Rig"}) {
+        pressMod(n); frames(2);
+        // Swaps nearly every frame, and what the others get, 10 times a second, still has both halves in it
+        int swaps = 0, moved = 0, sent = 0;
+        for (int i = 0; i < 720; i++) {
+            Vec3 last = sim::rig.body.pos;
+            frames(1);
+            swaps += length(sim::rig.body.pos - last) > 0.9f;
+            if (i % 8 == 0) { sent++; moved += dot(sim::rig.body.pos - sim::head.pos, right(sim::head.rot) + Vec3{0, 1, 0}) > 0.3f || sim::rig.body.pos.y < -9000; }
+        }
+        CHECK(swaps > 720 * 0.85);
+        CHECK(moved > sent * 0.25 && moved < sent * 0.75);
+        clean(); frames(2);
+    }
+
     // With body tracking on, your torso has to follow the pose as well
     auto torsoUp = [] { return rotate(sim::seenTorso(), {0, 1, 0}); };
     sim::torso = sim::head.rot * euler(10, 0, 0);

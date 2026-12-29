@@ -170,7 +170,15 @@ void ghostly(RigPose& r) {
 }
 
 // ---- Which pose is shown ----
-bool often() { return static_cast<long>(now.time * 10) % 2; }  // changes as often as the game sends your pose
+long frame = 0;
+// Swaps every frame, too fast to see. The game sends your pose only about 10 times a second, which could land on
+// the same half every time, so which half comes first is picked again at random just as often.
+bool swapped() {
+    static bool first = false;
+    static double picked = 0;
+    if (now.time - picked > 0.1) { picked = now.time; first = std::rand() / 7 % 2; }
+    return (frame % 2 != 0) != first;
+}
 
 // Puts everything back to normal, and switches the whole tab off
 void reset(Frame&) {
@@ -354,9 +362,9 @@ Category rigCategory() {
             if (m.fresh || now.time - m.start > 0.5) { m.fresh = false; m.start = now.time; m.from = frozen(r); }
             r = m.from;
         }>("Laggy Rig"),
-        pose<kShow, [](P& r) { if (often()) move(r, kGone); }>("Flash Rig"),
-        pose<kShow, [](P& r) { move(r, right(r.body.rot) * (often() ? 0.5f : -0.5f)); }>("Double Rig"),
-        pose<kShow, [](P& r) { if (often()) move(r, rotate(yaw(spin(172) * kPi / 180), {0, 1, 1})); }>("Double Orbit Rig"),
+        pose<kShow, [](P& r) { if (swapped()) move(r, kGone); }>("Flash Rig"),
+        pose<kShow, [](P& r) { move(r, right(r.body.rot) * (swapped() ? 0.5f : -0.5f)); game::rigTeleported(); }>("Double Rig"),
+        pose<kShow, [](P& r) { if (swapped()) move(r, rotate(yaw(spin(172) * kPi / 180), {0, 1, 1})); game::rigTeleported(); }>("Double Orbit Rig"),
         pose<kShow, [](P& r) {
             auto& m = memory[kShow];
             if (m.fresh || updateNow) m.from = frozen(r);
@@ -404,6 +412,7 @@ void poseRig() {
     auto found = game::rig();
     if (!found) return;
     real = *found;
+    frame++;
     if (!was) tracked = game::torso();
     RigPose r = real;
     for (Step s : steps) if (s) s(r);
