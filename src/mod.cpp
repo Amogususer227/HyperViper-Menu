@@ -445,9 +445,12 @@ private:
     float scale_ = -1;
 } view;
 
-void feedback(bool left) {
+void feedback(bool left, bool key = false) {
     constexpr float kVolumes[]{0, 0.25f, 0.6f, 1};
-    if (menuSettings.volume) game::playClick(menuSettings.sound, kVolumes[menuSettings.volume]);
+    constexpr int kComputerKey = 66;  // the sound of the game's own computer, as in ii's
+    float volume = kVolumes[menuSettings.volume];
+    if (volume > 0 && key) game::playGameSound(kComputerKey, left, volume * 0.6f);
+    else if (volume > 0) game::playClick(menuSettings.sound, volume);
     if (menuSettings.haptics) game::vibrate(left, menuSettings.haptics == 2 ? 0.8f : 0.35f, 0.04f);
 }
 void putInFront(Frame const& f) { spot = {f.head.pos, yawOf(f.head.rot)}; }
@@ -471,6 +474,7 @@ bool pressMod(Mod& mod, Frame& f) {
 void onKey(int key, bool left, Frame& f) {
     char id = menu::kKeys[static_cast<size_t>(key)].id;
     keyboard.flash(key, f.time);
+    feedback(left, true);
     if (id == menu::kEnter) {
         auto found = foundMods();
         if (found.empty() || !pressMod(*found[0], f)) return;
@@ -479,7 +483,6 @@ void onKey(int key, bool left, Frame& f) {
     else if (id == menu::kErase) { if (!query.empty()) query.pop_back(); }
     else if (query.size() < menu::kMaxQuery) query += static_cast<char>(std::tolower(static_cast<unsigned char>(id)));
     if (id != menu::kEnter) foundPage = 0;
-    feedback(left);
     view.dirty = keyboard.dirty = true;
 }
 
@@ -533,7 +536,7 @@ void updateMenu(Frame& f) {
         if (!searching && left != onRight) continue;  // the hand holding the menu can't press it
         int touched = menu::touchedButton(place(), size(), tip(left)), key = -1;
         if (searching && touched < 0) key = menu::touchedKey(menu::floatingKeys(spot, size()), size(), tip(left));
-        bool pressed = fingers[left].press(touched >= 0 ? touched : key, f.time);
+        bool pressed = fingers[left].press(touched >= 0 ? touched : key, f.time, key >= 0 ? menu::kKeyCooldown : menu::kCooldown);
         if (!pressed || f.time < quietUntil) continue;
         if (touched >= 0) onButton(touched, left, f);
         else onKey(key, left, f);

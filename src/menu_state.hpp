@@ -75,6 +75,7 @@ inline constexpr std::array<Key, 41> kKeys = [] {
 inline constexpr Box box(Key k) { return {{0.056f, k.y, k.z}, {0.009f, k.width, kKeyHeight}}; }
 inline constexpr Label label(Key k) { return {{0.064f, k.y, k.z}, {k.width * 0.72f, 0.021f}}; }
 inline constexpr size_t kMaxQuery = 24;
+inline constexpr double kKeyCooldown = 0.1;  // shorter than for buttons, for typing
 
 // Where the two float, worked out from where your head was: the menu upright, the keyboard below it and tilted up.
 struct Spot { Vec3 head; float yaw = 0; };
@@ -108,8 +109,8 @@ inline int touchedKey(Pose keys, float scale, Vec3 fingertip) {
 // One press per touch: the finger must leave the buttons before the next one counts.
 class Finger {
 public:
-    bool press(int button, double now) {
-        bool fresh = button >= 0 && !touching_ && now - last_ >= kCooldown;
+    bool press(int button, double now, double cooldown = kCooldown) {
+        bool fresh = button >= 0 && !touching_ && now - last_ >= cooldown;
         touching_ = button >= 0;
         if (fresh) last_ = now;
         return fresh;

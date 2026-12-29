@@ -1028,6 +1028,26 @@ static void testSearch() {
     frames(30);
     CHECK(menuOpen && !live.empty());  // floats without holding the button
     CHECK(floatingRow(0).rfind("Search", 0) == 0 && floatingRow(1) != "");
+    // Every key sounds like the game's computer, on the hand that pressed it; the menu's buttons keep their click
+    sim::heard.clear();
+    int clicks = sim::clicks;
+    key('W', true); key('A'); key(menu::kEnter, true);
+    CHECK((sim::heard == std::vector<std::pair<int, bool>>{{66, true}, {66, false}, {66, true}}) && sim::clicks == clicks);
+    key(menu::kEnter);  // switches it back
+    CHECK(!anyOn());
+    int volume = menuSettings.volume;
+    menuSettings.volume = 0;
+    sim::heard.clear();
+    key(menu::kClear);
+    CHECK(sim::heard.empty());
+    menuSettings.volume = volume;
+    pressFloating(menu::kNext);
+    CHECK(sim::heard.empty() && sim::clicks == clicks + 1);
+    pressFloating(menu::kPrevious);
+    menu::Finger typing;
+    CHECK(typing.press(1, 10, menu::kKeyCooldown) && !typing.press(1, 10.05, menu::kKeyCooldown));
+    CHECK(!typing.press(-1, 10.06) && typing.press(1, 10.12, menu::kKeyCooldown));
+
     type("wallwalk");
     CHECK(floatingRow(0).rfind("wallwalk", 0) == 0 && floatingRow(1) == "Wall Walk [Grips]" && floatingRow(2).empty());
     frames(30);
