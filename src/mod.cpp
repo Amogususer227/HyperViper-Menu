@@ -313,6 +313,18 @@ void modFrame(double now) {
     float dt = last < 0 ? 0.014f : std::clamp(static_cast<float>(now - last), 0.001f, 0.05f);
     last = now;
     fps += (1 / dt - fps) * 0.05f;
+    
+    // Checked every frame, so mods stop as soon as the lobby isn't allowed.
+    Lobby current = classifyLobby(game::lobbyInfo());
+    if (current != lobby) {
+        LOGI("lobby: %s", lobbyText(current));
+        lobby = current;
+        view.dirty = true;
+    }
+    if (active && !modsAllowed(lobby)) {
+        active = false;
+        pauseMods();
+    }
 
     auto in = game::input();
     auto left = game::hand(true), right = game::hand(false), head = game::head();
