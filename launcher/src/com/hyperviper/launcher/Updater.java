@@ -4,7 +4,6 @@ package com.hyperviper.launcher;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -37,7 +36,9 @@ import java.util.zip.ZipInputStream;
 /** Finds updates online or on the home network, checks them and installs them. No Android classes, so it can be tested on a PC. */
 final class Updater {
     static final int HTTP_PORT = 47800, FIND_PORT = 47801;
-    static final String GT = "libhyperviper-menu.so", AC = "libhyperviper-animal-company.so";
+    static final String LIB = "libhyperviper-menu.so";
+    /** The only files ever taken out of an update. They run as root, so nothing else gets in. */
+    private static final Set<String> WANTED = new HashSet<>(Arrays.asList(LIB, "run.sh", "load.js", "LICENSE"));
     private static final int MAX_ZIP = 64 << 20, MAX_FILE = 64 << 20;
 
     /** One line: version, build time, zip size, zip hash. The PC signs exactly this line. */
@@ -67,15 +68,10 @@ final class Updater {
         byte[] zip;  // already here if it came from online
     }
 
-    /** The only files ever taken out of an update. They run as root, so nothing else gets in, nor another game's menu. */
-    private final Set<String> wanted;
-    private final String path;  // in front of every address on the home network
     private final PublicKey key;
     private final File folder;  // holds the menu's files and "installed", the installed Build's line
 
-    Updater(PublicKey key, File folder, String lib) {
-        wanted = new HashSet<>(Arrays.asList(lib, "run.sh", "load.js", "LICENSE"));
-        path = lib.equals(AC) ? "/ac" : "";
+    Updater(PublicKey key, File folder) {
         this.key = key;
         this.folder = folder;
     }
@@ -134,7 +130,7 @@ final class Updater {
     Answer ask(String pc, Runnable compiling) throws Exception {
         long end = System.nanoTime() + 180_000_000_000L;
         while (true) {
-            String[] lines = new String(get(pc, path + "/update", 1 << 16), StandardCharsets.UTF_8).split("\n", -1);
+            String[] lines = new String(get(pc, "/update", 1 << 16), StandardCharsets.UTF_8).split("\n", -1);
             if (lines.length != 4) throw new IOException("The update couldn't be read");
             if (lines[0].equals("building")) {
                 if (System.nanoTime() > end) throw new IOException("The newest build is taking too long to prepare");
@@ -208,7 +204,7 @@ final class Updater {
 
     byte[] download(String pc, Build b) throws IOException {
         if (b.size > MAX_ZIP) throw new IOException("That update is too big");
-        return get(pc, path + "/menu.zip", b.size);
+        return get(pc, "/menu.zip", b.size);
     }
 
     /** Checks the zip against its signed line, then swaps the files in. `b` must come from ask() or this app. */
@@ -219,9 +215,9 @@ final class Updater {
         Map<String, byte[]> files = new HashMap<>();
         try (ZipInputStream in = new ZipInputStream(new ByteArrayInputStream(zip))) {
             for (ZipEntry e; (e = in.getNextEntry()) != null; )
-                if (wanted.contains(e.getName())) files.put(e.getName(), readAll(in, MAX_FILE));
+                if (WANTED.contains(e.getName())) files.put(e.getName(), readAll(in, MAX_FILE));
         }
-        if (!files.keySet().equals(wanted)) throw new IOException("That update is missing files");
+        if (!files.keySet().equals(WANTED)) throw new IOException("That update is missing files");
         Files.createDirectories(folder.toPath());
         // Forget the version first: if this is cut short, the next check installs it again
         Files.deleteIfExists(new File(folder, "installed").toPath());
@@ -248,7 +244,6 @@ final class Updater {
         c.setInstanceFollowRedirects(false);
         c.setUseCaches(false);
         try {
-            if (c.getResponseCode() == 404) throw new FileNotFoundException("Nothing is published there yet");
             if (c.getResponseCode() != 200) throw new IOException("Updates answered with error " + c.getResponseCode());
             try (InputStream in = c.getInputStream()) {
                 return readAll(in, most);

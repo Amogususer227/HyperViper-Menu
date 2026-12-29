@@ -15,7 +15,7 @@ public class UpdaterTest {
         return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Files.readAllBytes(Paths.get(file))));
     }
     public static void main(String[] a) throws Exception {
-        Updater u = new Updater(key(a[0]), new File(a[1]), a.length > 2 ? Updater.AC : Updater.GT);
+        Updater u = new Updater(key(a[0]), new File(a[1]));
         for (Scanner in = new Scanner(System.in); in.hasNextLine(); ) {
             String[] c = in.nextLine().split(" ");
             String out;

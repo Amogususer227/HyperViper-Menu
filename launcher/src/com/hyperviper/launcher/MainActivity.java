@@ -10,7 +10,6 @@ import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,14 +27,12 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.security.KeyFactory;
 import java.security.spec.X509EncodedKeySpec;
 import java.text.DateFormat;
@@ -47,24 +44,6 @@ import static com.hyperviper.launcher.Ui.*;
 
 public final class MainActivity extends Activity {
     private static final String UNREACHABLE = "Updates can't be reached right now. You can still launch the build you have.";
-    /** The games, in the order they're shown. The first one's files keep the places they had when it was the only one. */
-    private enum Game {
-        GT("HyperViper GT Server", "Gorilla Tag", "menu", "update.bin", Updater.GT, "Hold Y in the game to open it."),
-        AC("HyperViper AC Server", "Animal Company", "menu-ac", "update-ac.bin", Updater.AC, "Press Y in the game to open it.");
-
-        final String title, name, place, online, lib, open;
-
-        Game(String title, String name, String place, String online, String lib, String open) {
-            this.title = title;
-            this.name = name;
-            this.place = place;
-            this.online = online;
-            this.lib = lib;
-            this.open = open;
-        }
-    }
-
-    private static final Game[] GAMES = Game.values();
     private static final String[] TABS = {"Launch", "Updates", "Console", "Settings"};
 
     private final Handler screen = new Handler(Looper.getMainLooper());
@@ -72,9 +51,8 @@ public final class MainActivity extends Activity {
     private final ExecutorService rootWork = Executors.newSingleThreadExecutor();  // may wait for a popup
     private final Root root = new Root();
     private SharedPreferences settings;
-    private File log, crash;
-    private final Updater[] updaters = new Updater[GAMES.length];
-    private Game game = Game.GT;  // the one Launch starts
+    private File folder, log, crash;
+    private Updater updater;
     private String setupError;
     private volatile String onlineUrl = "";  // where published builds are; empty if this launcher was built without one
 
@@ -85,9 +63,7 @@ public final class MainActivity extends Activity {
 
     private Ui.LaunchButton launch;
     private Ui.Light light;
-    private TextView rootText, rootHelp, step, updateText, installedText, console;
-    private final View[] choices = new View[GAMES.length];
-    private final TextView[] builds = new TextView[GAMES.length];
+    private TextView rootText, rootHelp, step, build, updateText, installedText, console;
     private ProgressBar progress;
     private boolean rooted, busy, watching;
     private long launchedAt;
@@ -96,7 +72,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         settings = getSharedPreferences("settings", MODE_PRIVATE);
-        if (settings.getString("game", "").equals(Game.AC.name())) game = Game.AC;
+        folder = new File(getFilesDir(), "menu");
         log = new File(getFilesDir(), "launch.log");
         crash = new File(getFilesDir(), "crash.txt");
         Thread.UncaughtExceptionHandler usual = Thread.getDefaultUncaughtExceptionHandler();
@@ -146,38 +122,30 @@ public final class MainActivity extends Activity {
 
     // ---- Work, always off the main thread ----
 
-    private File folder(Game g) {
-        return new File(getFilesDir(), g.place);
-    }
-
-    /** Unpacks the menus that come inside this app, unless a newer one is already installed. */
+    /** Unpacks the menu that comes inside this app, unless a newer one is already installed. */
     private void setUp() {
+        // Left over from the version that had a second game
+        File old = new File(getFilesDir(), "menu-ac");
+        File[] left = old.listFiles();
+        if (left != null) for (File f : left) f.delete();
+        old.delete();
         try {
             onlineUrl = new String(asset("online.txt"), StandardCharsets.UTF_8).trim();
             byte[] key = asset("update-key.der");
-            for (Game g : GAMES) {
-                Updater u = new Updater(KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(key)), folder(g), g.lib);
-                Updater.Build own = new Updater.Build(new String(asset(g.place + ".txt"), StandardCharsets.UTF_8).trim());
-                if (u.isNew(own)) u.install(own, asset(g.place + ".zip"));
-                updaters[g.ordinal()] = u;
-            }
-            File injector = new File(folder(Game.GT), "frida-inject");
+            updater = new Updater(KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(key)), folder);
+            Updater.Build own = new Updater.Build(new String(asset("menu.txt"), StandardCharsets.UTF_8).trim());
+            if (updater.isNew(own)) updater.install(own, asset("menu.zip"));
+            File injector = new File(folder, "frida-inject");
             long size = Long.parseLong(new String(asset("frida-size.txt"), StandardCharsets.UTF_8).trim());
             if (injector.length() != size) {
                 say("Unpacking (first start only)...");
-                File temp = new File(folder(Game.GT), "frida-inject.new");
+                File temp = new File(folder, "frida-inject.new");
                 try (InputStream in = getAssets().open("frida-inject"); FileOutputStream out = new FileOutputStream(temp)) {
                     byte[] buffer = new byte[1 << 18];
                     for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
                 }
                 if (temp.length() != size || !temp.renameTo(injector)) throw new IOException("not enough space on the headset?");
                 say("");
-            }
-            // It's big, so the other game's folder only points at it
-            File other = new File(folder(Game.AC), "frida-inject");
-            if (other.length() != size) {
-                Files.deleteIfExists(other.toPath());
-                Files.createSymbolicLink(other.toPath(), Paths.get("..", Game.GT.place, "frida-inject"));
             }
             setupError = null;
         } catch (Exception e) {
@@ -186,9 +154,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** Installs a game's newest build, published or on the home network. Returns what happened, in words. Throws if it couldn't. */
-    private String update(Game g) throws Exception {
-        Updater updater = updaters[g.ordinal()];
+    /** Installs the newest build, published or on the home network. Returns what happened, in words. Throws if it couldn't. */
+    private String update() throws Exception {
         if (updater == null) throw new IOException(setupError);
         Updater.Answer near = null, online = null;
         Exception why = null;
@@ -197,16 +164,12 @@ public final class MainActivity extends Activity {
             if (address.isEmpty()) address = Updater.find(Updater.FIND_PORT, 1000);
             else if (!address.contains(":")) address += ":" + Updater.HTTP_PORT;
             if (address != null) near = updater.ask(address, () -> say("Preparing the newest build..."));
-        } catch (FileNotFoundException e) {
-            // this game isn't offered there
         } catch (Exception e) {
             why = e;
         }
         if (!onlineUrl.isEmpty()) {
             try {
-                online = updater.online(onlineUrl.replaceFirst("[^/]+$", g.online));
-            } catch (FileNotFoundException e) {
-                // nor published yet
+                online = updater.online(onlineUrl);
             } catch (Exception e) {
                 why = e;
             }
@@ -226,15 +189,6 @@ public final class MainActivity extends Activity {
         return result;
     }
 
-    /** The same, with a problem put into words too. */
-    private String tryUpdate(Game g) {
-        try {
-            return update(g);
-        } catch (Exception e) {
-            return updateError(e);
-        }
-    }
-
     private static String updateError(Exception e) {
         if (e instanceof java.net.SocketException || e instanceof java.net.SocketTimeoutException || e instanceof java.net.UnknownHostException
                 || e instanceof javax.net.ssl.SSLException)
@@ -247,17 +201,16 @@ public final class MainActivity extends Activity {
         setBusy(true);
         say("Checking for updates...");
         work.execute(() -> {
-            StringBuilder all = new StringBuilder();
-            String chosen = "";
-            for (Game g : GAMES) {
-                String result = tryUpdate(g);
-                if (g == game) chosen = result;
-                all.append(all.length() == 0 ? "" : "\n\n").append(g.title).append("\n").append(result);
+            String result;
+            try {
+                result = update();
+            } catch (Exception e) {
+                result = updateError(e);
             }
-            String first = chosen.split("\n")[0];
+            String shown = result;
             screen.post(() -> {
-                updateText.setText(all);
-                step.setText(first);
+                updateText.setText(shown);
+                step.setText(shown.split("\n")[0]);
                 showInstalled();
                 setBusy(false);
             });
@@ -277,7 +230,6 @@ public final class MainActivity extends Activity {
     private void launch() {
         if (busy || !rooted) return;
         setBusy(true);
-        Game g = game;
         boolean restart = settings.getBoolean("restart", false), updateFirst = settings.getBoolean("updateFirst", true);
         work.execute(() -> {
             String note = "";
@@ -288,11 +240,15 @@ public final class MainActivity extends Activity {
             }
             if (updateFirst) {
                 say("Checking for a new build...");
-                note = tryUpdate(g);
+                try {
+                    note = update();
+                } catch (Exception e) {
+                    note = updateError(e);
+                }
             }
             boolean started = false;
             try (FileOutputStream out = new FileOutputStream(log)) {
-                out.write((g.title + "\nBuild " + updaters[g.ordinal()].installed().version + "\n" + (note.isEmpty() ? "" : note + "\n")).getBytes(StandardCharsets.UTF_8));
+                out.write(("Build " + updater.installed().version + "\n" + (note.isEmpty() ? "" : note + "\n")).getBytes(StandardCharsets.UTF_8));
             } catch (IOException e) {
                 say("Couldn't write the log: " + e.getMessage());
             }
@@ -300,7 +256,7 @@ public final class MainActivity extends Activity {
             File output = new File(getFilesDir(), "script.log");
             try {
                 new FileOutputStream(output).close();  // empties it
-                started = root.start(new File(folder(g), "run.sh"), output, restart);
+                started = root.start(new File(folder, "run.sh"), output, restart);
             } catch (IOException e) {
                 say("Couldn't write the log: " + e.getMessage());
             }
@@ -308,7 +264,7 @@ public final class MainActivity extends Activity {
             String updated = note;
             screen.post(() -> {
                 showInstalled();
-                if (!updated.isEmpty()) updateText.setText(g.title + "\n" + updated);
+                if (!updated.isEmpty()) updateText.setText(updated);
                 if (!ok) {
                     step.setText("Root stopped working. Turn it on again, then press Check Again.");
                     showRoot(false);
@@ -351,7 +307,7 @@ public final class MainActivity extends Activity {
             progress.setProgress(done && last.equals("EXIT 0") ? 1000 : 0, true);
             String stop = "It stopped without saying why. See the Console tab.";
             for (String l : lines) if (l.startsWith("STOP: ")) stop = l.substring(6);
-            step.setText(done && last.equals("EXIT 0") ? "HyperViper is loaded! " + game.open
+            step.setText(done && last.equals("EXIT 0") ? "HyperViper is loaded! Hold Y in the game to open it."
                     : done ? stop : "This is taking too long. See the Console tab.");
             return;
         }
@@ -382,7 +338,6 @@ public final class MainActivity extends Activity {
         if (on) progress.setProgress(0);
         progress.setIndeterminate(on && !watching);
         launch.setReady(rooted && !on);
-        for (View c : choices) c.setEnabled(!on);  // the messages belong to the game that was started
     }
 
     private void showRoot(boolean yes) {
@@ -394,36 +349,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showInstalled() {
-        StringBuilder all = new StringBuilder();
-        for (Game g : GAMES) {
-            Updater u = updaters[g.ordinal()];
-            Updater.Build b = u == null ? null : u.installed();
-            builds[g.ordinal()].setText(b == null ? g.name : g.name + ", build " + b.version);
-            String when = b == null ? "" : DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(b.built * 1000));
-            all.append(all.length() == 0 ? "" : "\n\n").append(g.title).append("\n")
-                    .append(b == null ? "Unpacking..." : "Build " + b.version + ", made " + when);
-        }
-        installedText.setText(all);
-    }
-
-    private void choose(Game g) {
-        if (busy) return;
-        if (g != game) step.setText("");
-        game = g;
-        settings.edit().putString("game", g.name()).apply();
-        showChoice();
-    }
-
-    private void showChoice() {
-        for (Game g : GAMES) {
-            View c = choices[g.ordinal()];
-            boolean on = g == game;
-            GradientDrawable d = on ? box(this, 18, PURPLE, DEEP) : box(this, 18, CARD);
-            d.setStroke(dp(this, on ? 2 : 1), on ? 0xFFC27BFF : LINE);
-            c.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), d, null));
-            c.setSelected(on);
-            builds[g.ordinal()].setTextColor(on ? TEXT : DIM);
-        }
+        Updater.Build b = updater == null ? null : updater.installed();
+        String when = b == null ? "" : DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(b.built * 1000));
+        build.setText(b == null ? "" : "Build " + b.version);
+        installedText.setText(b == null ? "Unpacking..." : "Build " + b.version + "\nMade " + when);
     }
 
     private void show(int to) {
@@ -515,23 +444,9 @@ public final class MainActivity extends Activity {
     private LinearLayout launchPage() {
         LinearLayout page = column(this);
         page.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout games = row(this);
-        games.setClipChildren(false);
-        for (Game g : GAMES) {
-            LinearLayout c = column(this);
-            c.setPadding(dp(this, 20), dp(this, 18), dp(this, 20), dp(this, 18));
-            c.addView(text(this, g.title, 21, TEXT, true));
-            builds[g.ordinal()] = text(this, "", 14, DIM, false);
-            c.addView(builds[g.ordinal()], size(this, FILL, WRAP, 2));
-            c.setOnClickListener(v -> choose(g));
-            springy(c);
-            choices[g.ordinal()] = c;
-            LinearLayout.LayoutParams each = new LinearLayout.LayoutParams(0, WRAP, 1);
-            if (g.ordinal() > 0) each.leftMargin = dp(this, 14);
-            games.addView(c, each);
-        }
-        showChoice();
-        page.addView(games);
+        page.addView(text(this, "HyperViper GT Server", 34, TEXT, true));
+        build = text(this, "", 15, DIM, false);
+        page.addView(build);
 
         LinearLayout row = row(this);
         launch = new Ui.LaunchButton(this);
@@ -620,9 +535,8 @@ public final class MainActivity extends Activity {
 
         LinearLayout about = card(this);
         about.addView(text(this, "About", 17, TEXT, true));
-        about.addView(text(this, "The Gorilla Tag menu is based on ii's Stupid Menu by Goldentrophy Software. The Animal Company menu is drawn with Dear ImGui. Free software under the GPL-3.0 license; "
-                + "every update includes its source code. Uses Frida to load the menus.\n\nGorilla Tag mods work in private and modded lobbies, and when you're not in a lobby. "
-                + "Animal Company mods work while you're alone in a modded server. "
+        about.addView(text(this, "HyperViper Menu is based on ii's Stupid Menu by Goldentrophy Software. Free software under the GPL-3.0 license; "
+                + "every update includes its source code. Uses Frida to load the menu.\n\nWorks in private and modded lobbies, and when you're not in a lobby. "
                 + "Modding can get your account banned.", 14, DIM, false), size(this, FILL, WRAP, 4));
         page.addView(about, size(this, FILL, WRAP, 14));
         return page;

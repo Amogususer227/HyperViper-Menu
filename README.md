@@ -12,18 +12,13 @@ them target other players. Modding can still get your account banned.
 The lobby restriction has an explicit CMake override:
 `-DHV_FORCE_ALLOW_ALL_LOBBIES=ON`. It is off by default.
 
-## Animal Company
-
-`animal-company` has a second menu, for Animal Company, drawn with Dear ImGui. Its mods work only while you are alone in the
-room its Join Modded Server button makes. See its own README.
-
 ## HyperViper Launcher
 
-An app for the headset that gets the newest menus, runs the commands and starts the game.
+An app for the headset that gets the newest menu, runs the commands and starts the game.
 
-- **Launch**: pick **HyperViper GT Server** (Gorilla Tag) or **HyperViper AC Server** (Animal Company). A green light and "Rooted! Ready To Launch" means the button works. With a red light and
+- **Launch**: a green light and "Rooted! Ready To Launch" means the button works. With a red light and
   "Not Rooted", turn root on and press Check Again.
-- **Updates**: the installed builds, and a button to get the newest one.
+- **Updates**: the installed build, and a button to get the newest one.
 - **Console**: what the commands printed. Copy this if something goes wrong.
 - **Settings**: when to update, whether to always restart the game, the update address, the root command.
 
@@ -32,15 +27,14 @@ then install it from a root shell:
 
     cp /sdcard/Download/HyperViper-Launcher.apk /data/local/tmp/ && pm install -r /data/local/tmp/HyperViper-Launcher.apk
 
-A copy of both menus is inside the app, and new builds come from this project's GitHub page, so it
+A copy of the menu is inside the app, and new builds come from this project's GitHub page, so it
 works anywhere.
 
 ### Making and publishing updates
 
-Double-click `HyperViper Server.pyw` on the PC. It shows both games. When you save a change in
-either one's `src`, it compiles it.
+Double-click `HyperViper Server.pyw` on the PC. When you save a change in `src`, it compiles it.
 Launchers on the same Wi-Fi get that build straight away, so you can try it first. **Publish to
-everyone** sends both builds and their source code to GitHub, and every launcher gets it the next time it checks. If the code has an error, the launcher shows the file and line and keeps the last build
+everyone** sends the build and its source code to GitHub, and every launcher gets it the next time it checks. If the code has an error, the launcher shows the file and line and keeps the last build
 that worked.
 
 The first time, Windows asks whether Python may use the network. Allow it, or a headset on your Wi-Fi
