@@ -30,8 +30,7 @@ works anywhere.
 
 Double-click `HyperViper Server.pyw` on the PC. When you save a change in `src`, it compiles it.
 Launchers on the same Wi-Fi get that build straight away, so you can try it first. **Publish to
-everyone** sends the build and its source code to GitHub, and every launcher gets it within about 5
-minutes. If the code has an error, the launcher shows the file and line and keeps the last build
+everyone** sends the build and its source code to GitHub, and every launcher gets it the next time it checks. If the code has an error, the launcher shows the file and line and keeps the last build
 that worked.
 
 The first time, Windows asks whether Python may use the network. Allow it, or a headset on your Wi-Fi

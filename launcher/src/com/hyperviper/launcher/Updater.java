@@ -28,6 +28,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -145,13 +147,32 @@ final class Updater {
 
     /** Gets the published build: its line, its signature, then the zip, all in one file so they always match. */
     Answer online(String url) throws Exception {
-        byte[] all = getUrl(url, MAX_ZIP);
+        byte[] all = getUrl(current(url), MAX_ZIP);
         int first = newline(all, 0), second = newline(all, first + 1);
         Answer a = new Answer();
         a.build = trusted(new String(all, 0, first, StandardCharsets.UTF_8),
                 new String(all, first + 1, second - first - 1, StandardCharsets.UTF_8));
         a.zip = Arrays.copyOfRange(all, second + 1, all.length);
         return a;
+    }
+
+    /**
+     * GitHub may serve a branch's files up to 5 minutes late, which would look like "no update". Its list of branches is
+     * never late, so this asks which commit is the newest and returns that commit's own address.
+     */
+    static String current(String url) {
+        Matcher m = Pattern.compile("(https://raw\\.githubusercontent\\.com/)([^/]+/[^/]+)/([^/]+)/(.+)").matcher(url);
+        if (!m.matches()) return url;
+        try {
+            String list = new String(getUrl("https://github.com/" + m.group(2) + ".git/info/refs?service=git-upload-pack", 1 << 20),
+                    StandardCharsets.UTF_8);
+            // Each line is a 4 digit length, the commit, then the name
+            Matcher commit = Pattern.compile("[0-9a-f]{4}([0-9a-f]{40}) refs/heads/" + Pattern.quote(m.group(3)) + "\n").matcher(list);
+            if (commit.find()) return m.group(1) + m.group(2) + "/" + commit.group(1) + "/" + m.group(4);
+        } catch (IOException e) {
+            // the normal address still works, just a little late
+        }
+        return url;
     }
 
     private static int newline(byte[] all, int from) throws IOException {

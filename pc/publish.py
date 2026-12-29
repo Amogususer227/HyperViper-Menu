@@ -73,7 +73,7 @@ def publish(builder, name, log=print, apk=None, remote=None):
     # The source goes first: a build is never public without its source
     changed = push(builder.root / "build/github-main", remote, name, "main", source, title, log, replace=True)
     changed |= push(builder.root / "build/github-updates", remote, name, "updates", build, title, log, replace=False)
-    log(f"{title} is public. Launchers see it within about 5 minutes." if changed else f"{title} was already public.")
+    log(f"{title} is public. Launchers get it the next time they check." if changed else f"{title} was already public.")
 
 
 def push(folder, remote, name, branch, files, title, log, replace):

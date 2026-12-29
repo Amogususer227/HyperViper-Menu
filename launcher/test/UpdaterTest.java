@@ -31,6 +31,7 @@ public class UpdaterTest {
                         else { u.install(r.build, u.download(c[1], r.build)); out += "installed " + r.build.version; }
                         break;
                     }
+                    case "current": out = Updater.current(c[1]); break;
                     case "online": {
                         Updater.Answer r = u.online(c[1]);
                         if (!u.isNew(r.build)) out = "current";
