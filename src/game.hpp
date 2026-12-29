@@ -25,7 +25,7 @@ MethodInfo const* updateMethod();  // GTPlayer.LateUpdate, called once per frame
 // Parts of the game that individual mods rely on. If one is missing in this game version,
 // only the mods that need it are unavailable.
 enum class Need {
-    None, Move, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
+    None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
     Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave
 };
 bool has(Need n);
@@ -42,15 +42,18 @@ Vec3 position();
 void setPosition(Vec3 p);
 void turn(float degrees);
 bool touching(bool leftHand);
-enum class Tune { MaxJumpSpeed, JumpMultiplier, SlideControl, SlideFactor };
+// The game sets some of these again every frame, so they have to be changed just before it moves you.
+enum class Tune { MaxJumpSpeed, JumpMultiplier, SlideControl, SlideFactor, IceThreshold };
 float tune(Tune t);
 void setTune(Tune t, float value);
+void slipThisFrame();       // both hands slide on everything until the next frame
+void setCollisions(bool on);  // false = you pass through everything
 void setFrozen(bool on);
 void setArmLength(float multiplier);
 // The tracked hand that the game's movement reads. The headset sets it again every frame.
 std::optional<Vec3> controller(bool left);
 void setController(bool left, Vec3 p);
-std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance);
+std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance, Vec3* normal = nullptr);
 void vibrate(bool leftHand, float strength, float seconds);
 void leaveLobby();
 

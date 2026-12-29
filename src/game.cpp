@@ -35,8 +35,9 @@ M playerInstance, playerController, playerTeleport, playerBody, bodyGetVel, body
     skyClearWeather, fogActive, fogDefaults, fogSet, fogCopy, lightSet, cameraMain, cameraGetFar,
     cameraSetFar, listenerVolume, rateGet, rateSet, rateList, clipCreate, clipSetData, sourcePlay;
 std::array<M, 3> qualityGet, qualitySet;
-std::array<F, 4> tuneField;
-F frozenField, layersField, leftTriggerField, rightTriggerField, leftStickField, rightStickField,
+std::array<F, 5> tuneField;
+M playerSlip, bodySetCollisions;
+F realTimeField, frozenField, layersField, leftTriggerField, rightTriggerField, leftStickField, rightStickField,
     skyInstance, lightInstance, lightField;
 C tmpClass, rigidbodyClass, audioSourceClass;
 
@@ -205,7 +206,11 @@ bool init() {
     playerController = findMethod(playerClass, "GetControllerTransform", {BOOL});
     playerScale = findMethod(playerClass, "get_NativeScale");
     tuneField = {findField(playerClass, "maxJumpSpeed"), findField(playerClass, "_jumpMultiplier"),
-                 findField(playerClass, "slideControl"), findField(playerClass, "defaultSlideFactor")};
+                 findField(playerClass, "slideControl"), findField(playerClass, "defaultSlideFactor"),
+                 findField(playerClass, "iceThreshold")};
+    playerSlip = findMethod(playerClass, "SetMaximumSlipThisFrame");
+    realTimeField = findField(playerClass, "debugMovement");
+    bodySetCollisions = findMethod(rigidbodyClass, "set_detectCollisions", {BOOL});
     frozenField = findField(playerClass, "disableMovement");
     layersField = findField(playerClass, "locomotionEnabledLayers");
     bodyGetVel = findMethod(rigidbodyClass, "get_linearVelocity");
@@ -254,11 +259,12 @@ bool has(Need n) {
     switch (n) {
         case Need::None: return true;
         case Need::Move: return playerInstance && playerBody && bodyGetVel && bodySetVel;
+        case Need::Noclip: return has(Need::Move) && bodySetCollisions && layersField;
         case Need::Turn: return playerInstance && playerTurn;
         case Need::Raycast: return has(Need::Move) && physicsRaycast && layersField;
         case Need::Touch: return has(Need::Move) && playerTouching;
         case Need::Jump: return playerInstance && tuneField[0] && tuneField[1];
-        case Need::Slide: return playerInstance && tuneField[2] && tuneField[3];
+        case Need::Slide: return playerInstance && tuneField[2] && tuneField[3] && tuneField[4] && playerSlip;
         case Need::Freeze: return playerInstance && frozenField;
         case Need::Arms: return playerInstance;
         case Need::Hands: return playerInstance && playerController;
@@ -347,6 +353,22 @@ float tune(Tune t) { return field<float>(player(), tuneField[static_cast<size_t>
 void setTune(Tune t, float value) {
     if (auto* p = player()) il2cpp::writeField(p, tuneField[static_cast<size_t>(t)], &value);
 }
+void slipThisFrame() {
+    if (auto* p = player()) call(playerSlip, p);
+}
+void setCollisions(bool on) {
+    // Two halves: the body is moved by Unity's physics, and the hands and head by the game's own checks
+    static bool changed = false;
+    static int layers = 0;
+    auto* p = player();
+    auto* b = body();
+    if (!p || !b || on != changed) return;
+    changed = !on;
+    if (!on) layers = field<int>(p, layersField);
+    int use = on ? layers : 0;
+    il2cpp::writeField(p, layersField, &use);
+    call(bodySetCollisions, b, on);
+}
 void setFrozen(bool on) {
     if (auto* p = player()) il2cpp::writeField(p, frozenField, &on);
 }
@@ -368,11 +390,13 @@ void setController(bool left, Vec3 v) {
     if (isAlive(transform)) call(trSetPos, transform, v);
 }
 
-std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance) {
+std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance, Vec3* normal) {
     int layers = field<int>(player(), layersField, -1);
-    alignas(8) float hit[64]{};  // RaycastHit is smaller than this and starts with the point
+    if (layers == 0) return std::nullopt;  // Noclip is on
+    alignas(8) float hit[64]{};  // RaycastHit is smaller than this and starts with the point, then the normal
     void* args[]{&from, &direction, hit, &distance, &layers};
     if (!il2cpp::unbox<bool>(invoke(physicsRaycast, nullptr, args)).value_or(false)) return std::nullopt;
+    if (normal) *normal = {hit[3], hit[4], hit[5]};
     return Vec3{hit[0], hit[1], hit[2]};
 }
 
@@ -380,7 +404,12 @@ void vibrate(bool leftHand, float strength, float seconds) {
     if (auto* t = singleton(taggerInstance)) call(tagVibrate, t, leftHand, strength, seconds);
 }
 
-void setTimeScale(float s) { call(timeSetScale, nullptr, s); }
+void setTimeScale(float s) {
+    call(timeSetScale, nullptr, s);
+    // Otherwise your hands keep moving you in real time while everything else speeds up or slows down
+    bool scaled = s != 1;
+    if (auto* p = player(); p && realTimeField) il2cpp::writeField(p, realTimeField, &scaled);
+}
 void setTimeOfDay(int index) {
     if (auto* s = singleton(skyInstance)) call(skySet, s, index, true);
 }
@@ -409,8 +438,9 @@ void setFullbright(bool on) {
     static bool wasLit = false;
     auto* l = singleton(lightInstance);
     if (!l) return;
-    if (on) wasLit = field<bool>(l, lightField);
-    if (on || wasLit) call(lightSet, l, !on);
+    bool lit = field<bool>(l, lightField);
+    if (on ? lit : wasLit) call(lightSet, l, !on);
+    wasLit = on && (wasLit || lit);
 }
 float viewDistance() {
     auto* c = camera();

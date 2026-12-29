@@ -1,6 +1,6 @@
 # HyperViper Menu
 
-A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 12 categories, 154 mods
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 12 categories, 204 mods
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings.
 
@@ -49,6 +49,7 @@ can't update launchers you already gave out.
 
 - Hold **Y** (left controller) to show the menu on your left hand.
 - Touch buttons with the small ball in front of your right hand. The side bars change page.
+- **Enabled**, at the top of the first page, lists what is on. Press one there to switch it off.
 - **Return** goes back to the categories. **Disconnect** leaves the lobby.
 - The button a mod uses is in its name: A, B, X, LT/RT (triggers), LG/RG (grips), LS/RS (sticks).
 

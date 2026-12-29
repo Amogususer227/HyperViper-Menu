@@ -17,6 +17,7 @@ using game::Need, game::Object, game::Shape, game::Tune, game::Quality;
 using In = game::Input;
 
 MenuSettings menuSettings;
+bool menuOpen = false;
 
 std::string Mod::label() const {
     return kind == Choice ? name + ": " + options[static_cast<size_t>(*value)] : name;
@@ -63,7 +64,7 @@ struct Pool {
     void clear() { while (!items.empty()) pop(); }
 };
 Pool ice{40, 3}, leftovers{12, 5}, builds{150, 0}, drawing{250, 0}, trails{90, 1.5}, crumbs{60, 30},
-    sparks{40, 0.4}, floors{36, 1.2};
+    sparks{40, 0.4}, floors{36, 1.2}, shots{40, 5};
 
 // A fixed set of objects that follow the player while a mod is on.
 template <size_t N>
@@ -94,9 +95,13 @@ void glide(Frame& f, Vec3 direction, float speed) { f.pos = f.pos + direction * 
 template <int Percent>
 void gravity(Frame& f) { push(f, kUp * (kGravity * (1 - Percent / 100.0f))); }
 
-float oldJumpSpeed, oldJumpMultiplier, oldSlideControl, oldSlideFactor, oldView, oldLod, oldTexture, oldSmoothing;
-template <float* Old, Tune T> void keepTune() { *Old = game::tune(T); }
-template <float* Old, Tune T> void restoreTune() { game::setTune(T, *Old); }
+float oldView, oldLod, oldTexture, oldSmoothing;
+bool speedBoost, gripBoost, uncapped, alwaysMax, noJumps, slideControl, slippery, grippy;
+std::vector<std::pair<Tune, float>> changed;  // what to put back after the game has moved you
+void change(Tune t, float value) {
+    changed.emplace_back(t, game::tune(t));
+    game::setTune(t, value);
+}
 template <float* Old, Quality Q, int Value> void lowerQuality() { *Old = game::quality(Q); game::setQuality(Q, Value); }
 template <float* Old, Quality Q> void restoreQuality() { game::setQuality(Q, *Old); }
 
@@ -133,8 +138,8 @@ void applyRate(float want) {
 }
 
 // ---- Platforms ----
-std::array<Object, 2> platforms;  // right, left
-bool platTrigger = false, platStay = false, platRainbow = false;
+std::array<Object, 2> platforms, outlines;  // right, left
+bool platTrigger = false, platStay = false, platRainbow = false, platOutline = false, platLoose = false, platFalls = false;
 Shape platformShape() { return std::array{Shape::Cube, Shape::Ball, Shape::Column}[static_cast<size_t>(platShape)]; }
 Color platformColor() { return platRainbow ? rainbow(static_cast<float>(clock_) * 0.3f) : kColors[platColor]; }
 Vec3 platformSize() {
@@ -152,8 +157,12 @@ void platform(Frame& f, bool left) {
     bool wanted = platTrigger ? (left ? f.in.leftTrigger : f.in.rightTrigger) > 0.5f
                               : (left ? f.in.leftGrab : f.in.rightGrab);
     if (!wanted) {
-        if (platStay && p.alive()) leftovers.add(std::move(p));
+        if ((platStay || platFalls) && p.alive()) {
+            if (platFalls) p.addPhysics({});
+            leftovers.add(std::move(p));
+        }
         p.destroy();
+        outlines[left].destroy();
         return;
     }
     if (p.alive()) {  // stays where it was placed
@@ -162,7 +171,16 @@ void platform(Frame& f, bool left) {
     }
     Pose hand = left ? f.left : f.right;
     p = Object::shape(platformShape(), platformSize(), platformColor(), true);
-    p.setPose({palm(hand, platformSize().x, left), hand.rot});
+    Pose at{palm(hand, platformSize().x, left), hand.rot};
+    // Flat under your hand, so there is nothing to hold on to
+    if (platLoose) at = {hand.pos - kUp * (0.06f + platformSize().x / 2), yaw(yawOf(hand.rot)) * Quat{0, 0, menu::kHalf, menu::kHalf}};
+    p.setPose(at);
+    if (platOutline && platShape == 0) {
+        Vec3 s = platformSize();
+        outlines[left].destroy();
+        outlines[left] = cube({s.x * 0.8f, s.y + 0.03f, s.z + 0.03f}, {0, 0, 0});
+        outlines[left].setPose(at);
+    }
 }
 Object underfoot, bigFloor;
 
@@ -206,6 +224,122 @@ template <bool Left> void grapple(Frame& f) {
 }
 template <bool Left> void dropHook() { for (auto& r : hooks[Left].rope) r.destroy(); hooks[Left].on = false; }
 
+// ---- Guns ----
+// Hold the right grip to aim and pull the right trigger to use it.
+struct Gun {
+    Object dot;
+    bool held = false, clicked = false;
+    std::optional<Vec3> aim(Frame& f) {
+        bool trigger = f.in.rightTrigger > 0.5f;
+        clicked = trigger && !(f.was.rightTrigger > 0.5f);
+        held = trigger;
+        auto hit = f.in.rightGrab ? game::raycast(f.right.pos, forward(f.right.rot), 200) : std::nullopt;
+        if (!hit) { dot.destroy(); return hit; }
+        if (!dot.alive()) { dot.destroy(); dot = ball(0.12f, kColors[4]); }
+        dot.setPose({*hit, kNoTurn});
+        return hit;
+    }
+};
+enum { kFlyGun, kStrikeGun, kPlatGun, kDrawGun, kPortalGun, kGuns };
+std::array<Gun, kGuns> guns;
+template <int I> void dropGun() { guns[I].dot.destroy(); }
+// Moves you so that your head ends up at `to`.
+void goHead(Frame& f, Vec3 to) { go(f, f.pos + (to - f.head.pos)); }
+
+struct Pearl { bool holding = false, flying = false; Vec3 at, vel, hand; double thrown = 0; Object ball; } pearl;
+void enderPearl(Frame& f) {
+    auto& p = pearl;
+    if (f.in.leftGrab) {
+        if (!p.holding || !p.ball.alive()) { p.ball.destroy(); p.ball = ball(0.09f, {0.1f, 0.55f, 0.5f}); p.vel = {}; p.hand = f.left.pos; }
+        p.holding = true;
+        p.flying = false;
+        p.vel = p.vel + ((f.left.pos - p.hand) * (1 / f.dt) - p.vel) * std::min(1.0f, f.dt / 0.05f);
+        p.hand = p.at = f.left.pos;
+    } else if (p.holding) {
+        p.holding = false;
+        p.flying = true;
+        p.vel = p.vel * 1.5f;
+        p.thrown = f.time;
+    }
+    if (p.flying) {
+        p.vel = p.vel - kUp * (kGravity * 0.6f * f.dt);
+        Vec3 step = p.vel * f.dt, normal;
+        auto hit = game::raycast(p.at, normalized(step), length(step) + 0.05f, &normal);
+        p.at = p.at + step;
+        if (hit) goHead(f, *hit + normal * 0.4f + kUp * 0.6f);
+        if (hit || f.time - p.thrown > 8) { p.flying = false; p.ball.destroy(); }
+    }
+    p.ball.setPose({p.at, kNoTurn});
+}
+
+struct Portal { bool set = false; Vec3 at; std::array<Object, 14> ring; };
+std::array<Portal, 2> portals;
+bool insidePortal = false;  // you have to step out before one works again
+void portalGun(Frame& f) {
+    auto at = guns[kPortalGun].aim(f);
+    bool left = f.in.leftTrigger > 0.5f && !(f.was.leftTrigger > 0.5f);
+    if (at && (guns[kPortalGun].clicked || left)) {
+        auto& p = portals[left];
+        p.set = true;
+        p.at = *at - forward(f.right.rot) * 0.3f + kUp * 1.0f;
+        insidePortal = true;
+        for (auto& o : p.ring) if (!o.alive()) { o.destroy(); o = ball(0.12f, left ? kColors[0] : kColors[1]); }
+    }
+    for (auto& p : portals) {
+        if (!p.set) continue;
+        // Turned to face you, so it looks like a ring from anywhere
+        Pose center{p.at, lookAlong(p.at - f.head.pos)};
+        for (size_t i = 0; i < p.ring.size(); i++) {
+            float a = static_cast<float>(i) * 2 * kPi / static_cast<float>(p.ring.size()) + static_cast<float>(clock_);
+            p.ring[i].setPose(center * Pose{{std::cos(a) * 0.6f, std::sin(a) * 0.95f, 0}, kNoTurn});
+        }
+    }
+    if (!portals[0].set || !portals[1].set) return;
+    auto in = [&f](Portal const& p) { Vec3 d = f.head.pos - p.at; return std::hypot(d.x, d.z) < 0.5f && std::fabs(d.y) < 1; };
+    bool one = in(portals[0]), two = in(portals[1]);
+    if ((one || two) && !insidePortal) {
+        Vec3 keep = f.vel;
+        goHead(f, portals[one ? 1 : 0].at);
+        f.vel = keep;
+        insidePortal = true;
+    } else if (!one && !two) insidePortal = false;
+}
+void dropPortals() {
+    dropGun<kPortalGun>();
+    for (auto& p : portals) { p.set = false; for (auto& o : p.ring) o.destroy(); }
+}
+
+bool noclipWanted = false;  // set again every frame by whichever mod wants it
+Vec3 wall;                  // points into the last wall you touched
+void wallWalk(Frame& f) {
+    bool holding = false;
+    for (bool left : {true, false}) {
+        if (!(left ? f.in.leftGrab : f.in.rightGrab)) continue;
+        holding = true;
+        Vec3 reach = (left ? f.left : f.right).pos - f.head.pos, normal;
+        if (game::raycast(f.head.pos, normalized(reach), length(reach) + 0.25f, &normal)) wall = normal * -1;
+    }
+    if (!holding) wall = {};
+    else if (length(wall) > 0) push(f, (kUp + wall) * kGravity);
+}
+
+// Where you'd land if you let go now
+std::array<Object, 24> path;
+void trajectory(Frame& f) {
+    Vec3 at = f.head.pos - kUp * 0.4f, v = f.vel;
+    bool landed = length(v) < 1.5f;
+    for (auto& o : path) {
+        if (landed) { o.destroy(); continue; }
+        Vec3 step = v * 0.07f;
+        auto hit = game::raycast(at, normalized(step), length(step));
+        at = hit ? *hit : at + step;
+        v = v - kUp * (kGravity * 0.07f);
+        landed = hit.has_value();
+        if (!o.alive()) { o.destroy(); o = ball(0.05f, kColors[4]); }
+        o.setPose({at, kNoTurn});
+    }
+}
+
 // ---- Building ----
 // Pieces go in front of you, facing the way you look, with their base at chest height minus a metre.
 struct Site { Pose at; Color color; };
@@ -248,18 +382,30 @@ Props<6> tail;
 
 // ---- HUD ----
 Object hudText;
-bool hudSpeed, hudHeight, hudFps, hudClock, hudLobby, hudTravel, hudCompass, hudTimer;
+bool hudSpeed, hudHeight, hudFps, hudClock, hudLobby, hudTravel, hudCompass, hudTimer, hudCoords, hudPlaytime,
+    hudFrames, hudFrameTime, hudAverage, hudMemory;
+struct { double start = -1; long frames = 0; } session;
 double timerStart = 0;
 float travelled = 0, fps = 72;
 template <bool* Flag> void setFlag() { *Flag = true; }
 template <bool* Flag> void clearFlag() { *Flag = false; }
+long memoryUsed() {
+    std::ifstream in("/proc/self/status");
+    for (std::string word; in >> word;)
+        if (long kb = 0; word == "VmRSS:" && in >> kb) return kb / 1024;
+    return 0;
+}
 void hud(Frame& f) {
     static Every ready;
-    bool any = hudSpeed || hudHeight || hudFps || hudClock || hudLobby || hudTravel || hudCompass || hudTimer;
-    if (!any) { hudText.destroy(); return; }
-    if (!hudText.alive()) { hudText.destroy(); hudText = Object::text({0.3f, 0.12f}, {1, 0.75f, 0.49f}); }
+    static int shown = 0;
+    int lines = hudSpeed + hudHeight + hudFps + hudClock + hudLobby + hudTravel + hudCompass + hudTimer + hudCoords + hudPlaytime +
+                hudFrames + hudFrameTime + hudAverage + hudMemory;
+    if (!lines) { hudText.destroy(); return; }
+    float height = std::max(0.06f, 0.022f * static_cast<float>(lines));  // grows, so the text stays readable
+    if (!hudText.alive() || lines != shown) { hudText.destroy(); hudText = Object::text({0.3f, height}, {1, 0.75f, 0.49f}); ready.last = -1; }
+    shown = lines;
     // Floats above the right wrist, facing you
-    Vec3 at = f.right.pos + kUp * 0.12f;
+    Vec3 at = f.right.pos + kUp * (0.06f + height / 2);
     hudText.setPose({at, lookAlong(at - f.head.pos)});
     if (!ready(0.2)) return;
     std::string s;
@@ -285,6 +431,13 @@ void hud(Frame& f) {
         line("Facing %s", names[i]);
     }
     if (hudTimer) { int t = static_cast<int>(clock_ - timerStart); line("%d:%02d", t / 60, t % 60); }
+    if (hudCoords) line("%.1f, %.1f, %.1f", f.pos.x, f.pos.y, f.pos.z);
+    int played = static_cast<int>(clock_ - session.start);
+    if (hudPlaytime) line("Played %d:%02d:%02d", played / 3600, played / 60 % 60, played % 60);
+    if (hudFrames) line("Frame %ld", session.frames);
+    if (hudFrameTime) line("%.1f ms", 1000 / fps);
+    if (hudAverage) line("Average %.0f FPS", static_cast<double>(session.frames) / std::max(1.0, clock_ - session.start));
+    if (hudMemory) line("Memory %ld MB", memoryUsed());
     hudText.setText(s);
 }
 
@@ -335,7 +488,7 @@ Mod choice(char const* n, int* v, std::vector<char const*> o, Need need = Need::
 template <bool* Flag> Mod flag(char const* n, Need need = Need::None, int group = 0) {
     return toggle(n, need, nullptr, clearFlag<Flag>, setFlag<Flag>, group);
 }
-enum Group { kNoGroup, kGravityGroup, kTime, kSlide, kRain, kFog, kSound, kTurn, kHands };
+enum Group { kNoGroup, kGravityGroup, kTime, kSlide, kRain, kFog, kSound, kTurn, kHands, kCap, kCase };
 
 std::vector<Category> build() {
     std::vector<Category> all;
@@ -371,16 +524,41 @@ std::vector<Category> build() {
             if (std::fabs(d) > 0.2f) glide(f, kUp, d * fly());
         }),
         toggle("Hover [Hold B]", Need::Move, [](Frame& f) { if (f.in.b) f.vel = {}; push(f, kUp * (f.in.b ? kGravity : 0)); }),
+        toggle("Velocity Fly [A]", Need::Move, [](Frame& f) { if (f.in.a) push(f, forward(f.head.rot) * 40); }),
+        toggle("Right & Left Fly [RT / LT]", Need::Move, [](Frame& f) {
+            float d = f.in.rightTrigger - f.in.leftTrigger;
+            if (std::fabs(d) > 0.2f) glide(f, right(f.head.rot), d * fly());
+        }),
+        toggle("Forward & Backward Fly [RT / LT]", Need::Move, [](Frame& f) {
+            float d = f.in.rightTrigger - f.in.leftTrigger;
+            if (std::fabs(d) > 0.2f) glide(f, forward(f.head.rot), d * fly());
+        }),
+        toggle("Fly Towards Gun [RG + RT]", Need::Raycast, [](Frame& f) {
+            auto at = guns[kFlyGun].aim(f);
+            if (at && guns[kFlyGun].held && length(*at - f.head.pos) > 1) glide(f, normalized(*at - f.head.pos), fly());
+        }, dropGun<kFlyGun>),
+        toggle("Noclip Fly [A]", Need::Noclip, [](Frame& f) {
+            if (!f.in.a) return;
+            noclipWanted = true;
+            glide(f, forward(f.head.rot), fly());
+        }),
         choice("Fly Speed", &flySpeed, {"Slow", "Normal", "Fast", "Insane"}),
     }});
 
     all.push_back({"Speed", {
-        toggle("Speed Boost", Need::Jump, [](Frame&) {
-            game::setTune(Tune::MaxJumpSpeed, kBoosts[boost][0]);
-            game::setTune(Tune::JumpMultiplier, kBoosts[boost][1]);
-        }, [] { restoreTune<&oldJumpSpeed, Tune::MaxJumpSpeed>(); restoreTune<&oldJumpMultiplier, Tune::JumpMultiplier>(); },
-           [] { keepTune<&oldJumpSpeed, Tune::MaxJumpSpeed>(); keepTune<&oldJumpMultiplier, Tune::JumpMultiplier>(); }),
+        flag<&speedBoost>("Speed Boost", Need::Jump),
+        flag<&gripBoost>("Grip Speed Boost [RG]", Need::Jump),
         choice("Boost Strength", &boost, {"Light", "Normal", "Strong", "Insane"}),
+        flag<&uncapped>("Uncap Max Velocity", Need::Jump, kCap),
+        flag<&alwaysMax>("Always Max Velocity", Need::Jump, kCap),
+        flag<&noJumps>("PBBV Walk", Need::Jump, kCap),
+        toggle("Funny Movement", Need::Move, [](Frame& f) { if (length(f.vel) < 60) f.vel = f.vel * (1 + f.dt); }),
+        toggle("Dynamic Strafe", Need::Touch, [](Frame& f) {
+            Vec3 d = flat(forward(f.head.rot)), now{f.vel.x, 0, f.vel.z};
+            if (length(d) == 0 || game::touching(true) || game::touching(false)) return;
+            Vec3 turned = normalized(now + d * (length(now) * 6 * f.dt)) * length(now);
+            f.vel = {turned.x, f.vel.y, turned.z};
+        }),
         toggle("Dash [A]", Need::Move, [](Frame& f) { if (f.pressed(&In::a)) f.vel = f.vel + forward(f.head.rot) * fly(); }),
         toggle("Dash Back [X]", Need::Move, [](Frame& f) { if (f.pressed(&In::x)) f.vel = f.vel - forward(f.head.rot) * fly(); }),
         toggle("Dash Up [B]", Need::Move, [](Frame& f) { if (f.pressed(&In::b)) f.vel.y = std::max(f.vel.y, 0.0f) + 8; }),
@@ -395,7 +573,7 @@ std::vector<Category> build() {
         }),
         toggle("Strafe", Need::Move, [](Frame& f) {
             Vec3 d = flat(forward(f.head.rot)) * length({f.vel.x, 0, f.vel.z});
-            f.vel = {d.x, f.vel.y, d.z};
+            if (length(d) > 0) f.vel = {d.x, f.vel.y, d.z};  // nothing to follow when you look straight up
         }),
         toggle("Bunny Hop", Need::Touch, [](Frame& f) {
             static Every ready;
@@ -432,10 +610,21 @@ std::vector<Category> build() {
 
     all.push_back({"Platforms", {
         toggle("Platforms [Grips]", Need::None, [](Frame& f) { platform(f, true); platform(f, false); },
-               [] { for (auto& p : platforms) p.destroy(); leftovers.clear(); }),
+               [] { for (auto& p : platforms) p.destroy(); for (auto& o : outlines) o.destroy(); leftovers.clear(); }),
         flag<&platTrigger>("Use Triggers Instead"),
         flag<&platStay>("Platforms Stay 5 Seconds"),
         flag<&platRainbow>("Rainbow Platforms"),
+        flag<&platOutline>("Platform Outlines"),
+        flag<&platLoose>("Non-Sticky Platforms"),
+        flag<&platFalls>("Platform Gravity", Need::Physics),
+        toggle("Platform Gun [RG + RT]", Need::Raycast, [](Frame& f) {
+            static Every ready;
+            auto at = guns[kPlatGun].aim(f);
+            if (!at || !guns[kPlatGun].held || !ready(0.1)) return;
+            auto o = cube({0.6f, 0.05f, 0.6f}, platformColor(), true);
+            o.setPose({*at, yaw(yawOf(f.right.rot))});
+            shots.add(std::move(o));
+        }, [] { dropGun<kPlatGun>(); shots.clear(); }),
         choice("Platform Size", &platSize, {"Small", "Normal", "Long", "Huge"}),
         choice("Platform Shape", &platShape, {"Cube", "Ball", "Column"}),
         choice("Platform Color", &platColor, colorNames()),
@@ -476,6 +665,16 @@ std::vector<Category> build() {
             if (fire && !was) go(f, f.pos + (*hit - forward(f.right.rot) * 0.4f + kUp * 0.6f - f.head.pos));
             was = fire;
         }, [] { pointer.destroy(); }),
+        toggle("Airstrike [RG + RT]", Need::Raycast, [](Frame& f) {
+            auto at = guns[kStrikeGun].aim(f);
+            if (!at || !guns[kStrikeGun].clicked) return;
+            goHead(f, *at + kUp * 30);
+            f.vel = kUp * -20;
+        }, dropGun<kStrikeGun>),
+        toggle("Ender Pearl [Throw with LG]", Need::Raycast, enderPearl, [] { pearl.ball.destroy(); pearl = {}; }),
+        toggle("Portal Gun [RG + RT / LT]", Need::Raycast, portalGun, dropPortals),
+        action("Teleport Up", Need::Move, [](Frame& f) { go(f, f.pos + kUp * 10); }),
+        action("Teleport Down", Need::Move, [](Frame& f) { go(f, f.pos - kUp * 10); }),
         toggle("Right Grapple [RT]", Need::Raycast, grapple<false>, dropHook<false>),
         toggle("Left Grapple [LT]", Need::Raycast, grapple<true>, dropHook<true>),
         toggle("Blink Forward [B]", Need::Move, [](Frame& f) { if (f.pressed(&In::b)) go(f, f.pos + forward(f.head.rot) * 5); }),
@@ -546,6 +745,14 @@ std::vector<Category> build() {
         }),
         toggle("Air Draw [RT]", Need::None, [](Frame& f) { draw(f, kColors[buildColor]); }),
         toggle("Rainbow Draw [RT]", Need::None, [](Frame& f) { draw(f, rainbow(seconds() * 0.4f)); }),
+        toggle("Draw Gun [RG + RT]", Need::Raycast, [](Frame& f) {
+            static Every ready;
+            auto at = guns[kDrawGun].aim(f);
+            if (!at || !guns[kDrawGun].held || !ready(0.03)) return;
+            auto o = ball(std::array{0.05f, 0.1f, 0.2f}[static_cast<size_t>(drawSize)], kColors[buildColor]);
+            o.setPose({*at, kNoTurn});
+            drawing.add(std::move(o));
+        }, dropGun<kDrawGun>),
         choice("Build Color", &buildColor, colorNames()),
         choice("Brush Size", &drawSize, {"Thin", "Normal", "Thick"}),
         action("Undo Last Piece", Need::None, [](Frame&) { if (!builds.items.empty()) { builds.items.back().first.destroy(); builds.items.pop_back(); } }),
@@ -621,6 +828,7 @@ std::vector<Category> build() {
             lasers.ensure([](size_t) { return cube({0.006f, 0.006f, 20}, {1, 0.1f, 0.1f}); });
             for (size_t i = 0; i < 2; i++) lasers.items[i].setPose((i ? f.left : f.right) * Pose{{0, 0, 10}, kNoTurn});
         }, [] { lasers.clear(); }),
+        toggle("Jump Trajectory", Need::Raycast, trajectory, [] { for (auto& o : path) o.destroy(); }),
         toggle("Disco Floor", Need::None, [](Frame& f) {
             static Every ready;
             if (!ready(0.15)) return;
@@ -649,7 +857,7 @@ std::vector<Category> build() {
         fog("Blue Fog", [](Frame&) { game::setFog({0.2f, 0.4f, 1, 0.5f}, 30, 10, 40); }),
         fog("Toxic Fog", [](Frame&) { game::setFog({0.3f, 0.9f, 0.2f, 0.5f}, 30, 10, 40); }),
         fog("Rainbow Fog", [](Frame&) { Color c = rainbow(seconds() * 0.1f); c.a = 0.5f; game::setFog(c, 30, 10, 40); }),
-        toggle("Fullbright", Need::Light, nullptr, [] { game::setFullbright(false); }, [] { game::setFullbright(true); }),
+        toggle("Fullbright", Need::Light, [](Frame&) { game::setFullbright(true); }, [] { game::setFullbright(false); }),
     }});
 
     all.push_back({"Movement", {
@@ -662,18 +870,28 @@ std::vector<Category> build() {
         toggle("Spin", Need::Turn, [](Frame& f) { game::turn(180 * f.dt); }, nullptr, nullptr, kTurn),
         toggle("Long Arms", Need::Arms, [](Frame&) { game::setArmLength(kArms[armLength]); }, [] { game::setArmLength(1); }),
         choice("Arm Length", &armLength, {"Slightly Long", "Long", "Very Long", "Huge"}),
-        toggle("Slide Control", Need::Slide, [](Frame&) { game::setTune(Tune::SlideControl, 1); },
-               restoreTune<&oldSlideControl, Tune::SlideControl>, keepTune<&oldSlideControl, Tune::SlideControl>),
-        toggle("Slippery Hands", Need::Slide, [](Frame&) { game::setTune(Tune::SlideFactor, 1); },
-               restoreTune<&oldSlideFactor, Tune::SlideFactor>, keepTune<&oldSlideFactor, Tune::SlideFactor>, kSlide),
-        toggle("Grippy Hands", Need::Slide, [](Frame&) { game::setTune(Tune::SlideFactor, 0); },
-               restoreTune<&oldSlideFactor, Tune::SlideFactor>, keepTune<&oldSlideFactor, Tune::SlideFactor>, kSlide),
+        flag<&slideControl>("Slide Control", Need::Slide),
+        flag<&slippery>("Slippery Hands", Need::Slide, kSlide),
+        flag<&grippy>("Grippy Hands", Need::Slide, kSlide),
+        toggle("Noclip [RT]", Need::Noclip, [](Frame& f) { if (f.in.rightTrigger > 0.5f) noclipWanted = true; }),
+        toggle("Wall Walk [Grips]", Need::Raycast, wallWalk),
+        toggle("Lock Height", Need::Move, [](Frame& f) { f.vel.y = kGravity * f.dt; }),
+        toggle("Clockwise Rotating Playspace", Need::Turn, [](Frame& f) { game::turn(40 * f.dt); }, nullptr, nullptr, kTurn),
+        toggle("Counter Clockwise Rotating Playspace", Need::Turn, [](Frame& f) { game::turn(-40 * f.dt); }, nullptr, nullptr, kTurn),
+        toggle("Zero Gravity Menu", Need::Move, [](Frame& f) { if (menuOpen) push(f, kUp * kGravity); }),
+        toggle("Freeze Player in Menu", Need::Move, [](Frame& f) { if (menuOpen) f.vel = kUp * (kGravity * f.dt); }),
+        toggle("Rumble", Need::None, [](Frame&) {
+            static Every ready;
+            if (ready(0.05)) for (bool left : {true, false}) game::vibrate(left, 1, 0.06f);
+        }),
     }});
 
     all.push_back({"Info Display", {
         flag<&hudSpeed>("Speed"), flag<&hudHeight>("Height"), flag<&hudFps>("FPS"), flag<&hudClock>("Clock"),
         flag<&hudLobby>("Lobby Type"), flag<&hudTravel>("Distance Travelled"), flag<&hudCompass>("Compass"),
         toggle("Stopwatch", Need::None, nullptr, clearFlag<&hudTimer>, [] { hudTimer = true; timerStart = clock_; }),
+        flag<&hudCoords>("Coordinate Overlay"), flag<&hudPlaytime>("Playtime Overlay"), flag<&hudFrames>("Frame Counter Overlay"),
+        flag<&hudFrameTime>("Frametime Counter"), flag<&hudAverage>("Average FPS Counter"), flag<&hudMemory>("Memory Overlay"),
         action("Reset Distance", Need::None, [](Frame&) { travelled = 0; }),
     }});
 
@@ -695,6 +913,20 @@ std::vector<Category> build() {
         choice("Click Sound", &menuSettings.sound, {"Creamy", "Click", "Can"}),
         choice("Click Volume", &menuSettings.volume, {"Off", "Quiet", "Normal", "Loud"}),
         choice("Vibration", &menuSettings.haptics, {"Off", "Normal", "Strong"}),
+        flag<&menuSettings.rightHand>("Right Hand Menu [B]"),
+        flag<&menuSettings.flip>("Flip Menu"),
+        flag<&menuSettings.outline>("Outline Menu"),
+        flag<&menuSettings.checkboxes>("Checkbox Buttons"),
+        flag<&menuSettings.rainbowText>("Rainbow Text"),
+        flag<&menuSettings.lower>("Lowercase Mode", Need::None, kCase),
+        flag<&menuSettings.upper>("Uppercase Mode", Need::None, kCase),
+        flag<&menuSettings.smallCaps>("Small-Caps Text", Need::None, kCase),
+        flag<&menuSettings.underline>("Underline Text"),
+        flag<&menuSettings.strike>("Strikethrough Text"),
+        flag<&menuSettings.hidePointer>("Hide Pointer"),
+        flag<&menuSettings.hidePages>("Disable Page Number"),
+        flag<&menuSettings.hideTitle>("Disable Menu Title"),
+        flag<&menuSettings.hideLeave>("Disable Disconnect Button"),
         toggle("Hide Enabled Mods List", Need::None, nullptr, [] { menuSettings.showList = true; }, [] { menuSettings.showList = false; }),
         toggle("Hide FPS", Need::None, nullptr, [] { menuSettings.showFps = true; }, [] { menuSettings.showFps = false; }),
     }, true});
@@ -743,6 +975,31 @@ double frameWait(double now) {
     nextFrame += period;
     if (nextFrame < now - period || nextFrame > now + period) nextFrame = now;  // just started, or fell behind
     return std::max(0.0, nextFrame - now);
+}
+
+void changeMovement(bool rightGrab) {
+    restoreMovement();
+    if (speedBoost || (gripBoost && rightGrab) || uncapped || alwaysMax || noJumps) {
+        // Never slower than the game's own speed, which goes up when you're tagged
+        float most = game::tune(Tune::MaxJumpSpeed), multiplier = game::tune(Tune::JumpMultiplier);
+        if (speedBoost || (gripBoost && rightGrab)) {
+            most = std::max(most, kBoosts[boost][0]);
+            multiplier = std::max(multiplier, kBoosts[boost][1]);
+        }
+        if (uncapped) most = 1000;
+        if (alwaysMax) multiplier = 99999;
+        if (noJumps) most = 0;
+        change(Tune::MaxJumpSpeed, most);
+        change(Tune::JumpMultiplier, multiplier);
+    }
+    if (slideControl) change(Tune::SlideControl, 1);
+    if (slippery) game::slipThisFrame();
+    // A surface counts as slippery if it's above both of these, and nothing is above 1
+    if (grippy) { change(Tune::SlideFactor, 1); change(Tune::IceThreshold, 1); }
+}
+void restoreMovement() {
+    for (auto& [tune, value] : changed) game::setTune(tune, value);
+    changed.clear();
 }
 
 bool predictionsOn() { return predictions || picoHands; }
@@ -814,7 +1071,8 @@ void pauseMods() {
     for (auto& c : categories())
         if (!c.alwaysAllowed)
             for (auto& m : c.mods) setRunning(m, false);
-    for (auto* p : {&ice, &leftovers, &builds, &drawing, &trails, &crumbs, &sparks, &floors}) p->clear();
+    for (auto* p : {&ice, &leftovers, &builds, &drawing, &trails, &crumbs, &sparks, &floors, &shots}) p->clear();
+    game::setCollisions(true);
     hudText.destroy();
     listText.destroy();
     applyRate(0);
@@ -881,10 +1139,14 @@ void tickMods(Frame& f) {
     if (step < 5) travelled += step;  // ignore teleports
     before = f.pos;
     fps += (1 / f.dt - fps) * 0.05f;
+    if (session.start < 0) session.start = f.time;
+    session.frames++;
+    noclipWanted = false;
     for (auto& c : categories())
         for (auto& m : c.mods)
             if (m.running && m.tick) m.tick(f);
-    for (auto* p : {&ice, &leftovers, &trails, &crumbs, &sparks, &floors}) p->expire();
+    game::setCollisions(!noclipWanted);
+    for (auto* p : {&ice, &leftovers, &trails, &crumbs, &sparks, &floors, &shots}) p->expire();
     hud(f);
     enabledList(f);
     if (guardUntil < 0) guardUntil = f.time + 10;

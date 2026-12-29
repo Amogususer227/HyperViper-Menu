@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the real menu and mods against a simulated game, on a PC. See README.md.
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -28,7 +29,8 @@ LobbyInfo lobby{true, true, "forest;DEFAULT;Infection;;"};
 game::Input in{};
 Pose head{{0, 2, 0}, {}}, left{{-0.3f, 1.7f, 0.4f}, {}}, right{{5, 5, 5}, {}};
 Vec3 vel, pos{0, 1, 0};
-float tunes[4]{6.5f, 1.1f, 0.00425f, 0.03f}, arm = 1, timeScale = 1, volume = 1, view = 500, quality[3]{1, 0, 4};
+float tunes[5]{6.5f, 1.1f, 0.00425f, 0.03f, 0.5f}, used[5]{}, gameSpeed = 6.5f, arm = 1, timeScale = 1, volume = 1, view = 500, quality[3]{1, 0, 4};
+bool slip = false, slipped = false, collisions = true, loaded = true;
 bool touching = false, frozen = false, bright = false, fog = false, weather = false;
 Vec3 hands[2]{{0.3f, 1.7f, 0.4f}, {-0.3f, 1.7f, 0.4f}};
 float rate = 90;
@@ -41,21 +43,31 @@ size_t peak = 0;
 namespace game {
 bool has(Need n) { return !sim::missing.contains(n); }
 LobbyInfo lobbyInfo() { return sim::lobby; }
-std::optional<Input> input() { return sim::in; }
+std::optional<Input> input() { return sim::loaded ? std::optional(sim::in) : std::nullopt; }
 std::optional<Pose> hand(bool l) { return l ? sim::left : sim::right; }
 std::optional<Pose> head() { return sim::head; }
 Vec3 velocity() { return sim::vel; }
 void setVelocity(Vec3 v) { sim::vel = v; sim::changes++; }
 Vec3 position() { return sim::pos; }
-void setPosition(Vec3 p) { sim::pos = p; sim::changes++; }
+void setPosition(Vec3 p) {
+    if (length(p - sim::pos) > 2) sim::vel = {};  // like the game's own teleport
+    sim::pos = p;
+    sim::changes++;
+}
+void slipThisFrame() { sim::slip = true; sim::changes++; }
+void setCollisions(bool on) { if (on != sim::collisions) sim::changes++; sim::collisions = on; }
 void turn(float) { sim::changes++; }
 bool touching(bool) { return sim::touching; }
 float tune(Tune t) { return sim::tunes[int(t)]; }
 void setTune(Tune t, float v) { sim::tunes[int(t)] = v; sim::changes++; }
 void setFrozen(bool on) { sim::frozen = on; sim::changes++; }
 void setArmLength(float m) { sim::arm = m; sim::changes++; }
-std::optional<Vec3> raycast(Vec3 from, Vec3 d, float) { return from + d * 10; }
-void vibrate(bool, float, float) {}
+std::optional<Vec3> raycast(Vec3 from, Vec3 d, float far, Vec3* normal) {
+    if (far < 10) return std::nullopt;
+    if (normal) *normal = d * -1;
+    return from + d * 10;
+}
+void vibrate(bool, float s, float) { if (s == 1) sim::changes++; }
 void leaveLobby() { sim::leaves++; }
 void setTimeScale(float s) { sim::timeScale = s; sim::changes++; }
 void setTimeOfDay(int) { sim::changes++; }
@@ -93,7 +105,19 @@ void Object::addPhysics(Vec3) {}
 }  // namespace game
 
 static double now = 1;
-static void frames(int n) { for (int i = 0; i < n; i++) { now += 1 / 72.0; beforeMovement(now); modFrame(now); } }
+static void frames(int n) {
+    for (int i = 0; i < n; i++) {
+        now += 1 / 72.0;
+        // The real game writes both speeds every frame, before it moves you
+        sim::tunes[0] = sim::gameSpeed;
+        sim::tunes[1] = 1.1f;
+        sim::slip = false;
+        beforeMovement(now);
+        std::copy(std::begin(sim::tunes), std::end(sim::tunes), sim::used);
+        sim::slipped = sim::slip;
+        modFrame(now);
+    }
+}
 
 static void touch(int button) {
     float scale = menu::kScales[size_t(menuSettings.size)];
@@ -122,7 +146,7 @@ static void dump(char const* file) {  // for tests/render.py
     }
 }
 static bool restored() {
-    return sim::tunes[0] == 6.5f && sim::tunes[1] == 1.1f && sim::tunes[2] == 0.00425f && sim::tunes[3] == 0.03f &&
+    return sim::tunes[0] == 6.5f && sim::tunes[1] == 1.1f && sim::tunes[2] == 0.00425f && sim::tunes[3] == 0.03f && sim::tunes[4] == 0.5f && sim::collisions &&
            sim::arm == 1 && sim::timeScale == 1 && sim::volume == 1 && sim::view == 500 && sim::quality[0] == 1 &&
            sim::quality[1] == 0 && sim::quality[2] == 4 && !sim::frozen && !sim::fog && !sim::weather && !sim::bright;
 }
@@ -171,9 +195,10 @@ static void testEveryMod() {
     frames(2);
     std::set<std::string> names;
     for (size_t c = 0; c < all.size(); c++) {
-        for (int p = 0; p < int(c) / menu::kRows; p++) touch(menu::kNext);
-        CHECK(rowText(int(c) % menu::kRows) == all[c].name);
-        touch(int(c) % menu::kRows);
+        int at = int(c) + 1;  // the Enabled tab comes first
+        for (int p = 0; p < at / menu::kRows; p++) touch(menu::kNext);
+        CHECK(rowText(at % menu::kRows) == all[c].name);
+        touch(at % menu::kRows);
         for (size_t m = 0; m < all[c].mods.size(); m++) {
             auto& mod = all[c].mods[m];
             total++;
@@ -194,7 +219,7 @@ static void testEveryMod() {
             game::Input const uses[]{
                 {.leftGrab = true}, {.rightGrab = true}, {.leftGrab = true, .rightGrab = true}, {.x = true}, {.a = true}, {.b = true},
                 {.leftTrigger = 1}, {.rightTrigger = 1}, {.rightGrab = true, .rightTrigger = 1},
-                {.leftStick = {0.9f, 0.9f}}, {.rightStick = {0.9f, -0.9f}}};
+                {.rightGrab = true, .leftTrigger = 1}, {.leftStick = {0.9f, 0.9f}}, {.rightStick = {0.9f, -0.9f}}, {.y = true}};
             int changes = sim::changes;
             bool made = false;
             for (auto const& use : uses) {
@@ -207,10 +232,11 @@ static void testEveryMod() {
                 sim::touching = true;
                 sim::in = use;
                 frames(30);
-                made = made || live.size() > objects;
+                made = made || (!use.y && live.size() > objects);
             }
             // Helpers only change how another mod works, so they have no effect alone
-            std::set<std::string> const helpers{"Use Triggers Instead", "Platforms Stay 5 Seconds", "Rainbow Platforms", "Rainbow Trails"};
+            std::set<std::string> const helpers{"Use Triggers Instead", "Platforms Stay 5 Seconds", "Rainbow Platforms", "Rainbow Trails",
+                "Platform Outlines", "Non-Sticky Platforms", "Platform Gravity"};
             if (sim::changes == changes && !made && !mod.on) { dead++; std::printf("no effect: %s\n", mod.name.c_str()); }
             if (sim::changes == changes && !made && mod.on && restored() && !helpers.contains(mod.name)) { dead++; std::printf("no effect: %s\n", mod.name.c_str()); }
             sim::in = {};
@@ -220,12 +246,12 @@ static void testEveryMod() {
         for (int p = 0; p < menu::Navigator::pages(int(all[c].mods.size())); p++) if (rowText(menu::kBack) == "Return") break;
         touch(menu::kBack);
         // Going back returns to the page we came from; wrap round to the first
-        while (rowText(0) != all[0].name) touch(menu::kNext);
+        while (rowText(0).rfind("Enabled", 0) != 0) touch(menu::kNext);
     }
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total >= 100);
+    CHECK(total >= 200);
 }
 
 static void enableAll() {
@@ -265,7 +291,7 @@ static void testLock() {
     // In a public lobby the buttons do nothing, except menu settings
     sim::lobby = denied[0];
     sim::in = {};
-    touch(0);
+    touch(1);
     int changes = sim::changes;
     for (int row = 0; row < menu::kRows; row++) touch(row);
     CHECK(!anyOn() && sim::changes == changes);
@@ -472,9 +498,214 @@ static void testPico() {
     pressMod("Pico 4 Physics");
 }
 
+static void clean() {
+    turnAllOff();
+    sim::in = {};
+    sim::vel = {};
+    sim::touching = false;
+    sim::lobby = {true, true, "x"};
+    frames(2);
+}
+
+// What counts is what the game sees while it moves you
+static void testSpeed() {
+    clean();
+    CHECK(sim::used[0] == 6.5f && sim::used[1] == 1.1f);
+    pressMod("Speed Boost");
+    while (named("Boost Strength").label() != "Boost Strength: Strong") pressMod("Boost Strength");
+    frames(3);
+    CHECK(sim::used[0] == 11 && sim::used[1] == 1.6f && restored());
+    sim::gameSpeed = 14;  // tagged, and already faster than the boost
+    frames(2);
+    CHECK(sim::used[0] == 14);
+    sim::gameSpeed = 6.5f;
+    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
+    frames(1);
+    CHECK(sim::used[0] == 6.5f);  // public: off from the very first frame
+    clean();
+    pressMod("Grip Speed Boost [RG]");
+    frames(2);
+    CHECK(sim::used[0] == 6.5f);
+    sim::in.rightGrab = true;
+    frames(2);
+    CHECK(sim::used[0] == 11);
+    clean();
+    pressMod("Uncap Max Velocity"); frames(2);
+    CHECK(sim::used[0] == 1000 && sim::used[1] == 1.1f);
+    pressMod("Always Max Velocity"); frames(2);
+    CHECK(sim::used[0] == 6.5f && sim::used[1] == 99999);  // the two together would throw you out of the map
+    pressMod("PBBV Walk"); frames(2);
+    CHECK(sim::used[0] == 0 && sim::used[1] == 1.1f);
+    clean();
+    pressMod("Slippery Hands"); frames(2);
+    CHECK(sim::slipped);
+    pressMod("Grippy Hands"); frames(2);
+    CHECK(!sim::slipped && sim::used[3] == 1 && sim::used[4] == 1);
+    pressMod("Slide Control"); frames(2);
+    CHECK(sim::used[2] == 1 && restored());
+    clean();
+    CHECK(sim::used[2] == 0.00425f && sim::used[3] == 0.03f);
+}
+
+static void testNewMods() {
+    clean();
+    auto fresh = [] { sim::pos = {0, 1, 0}; sim::head.pos = {0, 2, 0}; sim::vel = {}; };
+    // Noclip only while held, and always undone
+    pressMod("Noclip [RT]");
+    sim::in.rightTrigger = 1; frames(2);
+    CHECK(!sim::collisions);
+    sim::in.rightTrigger = 0; frames(1);
+    CHECK(sim::collisions);
+    sim::in.rightTrigger = 1; frames(2);
+    pressMod("Noclip [RT]"); frames(1);
+    CHECK(sim::collisions);
+    pressMod("Noclip [RT]"); frames(2);
+    sim::lobby = {}; frames(1);
+    CHECK(sim::collisions);
+    clean(); fresh();
+
+    // Airstrike: 30 metres above the spot, already falling. The teleport must not cancel the speed.
+    pressMod("Airstrike [RG + RT]");
+    sim::right = {{0, 2, 0}, {}};
+    sim::in.rightGrab = true; frames(2);
+    sim::in.rightTrigger = 1; frames(1);
+    CHECK(length(sim::pos - Vec3{0, 31, 10}) < 0.01f && sim::vel.y < -19);
+    frames(5);
+    CHECK(length(sim::pos - Vec3{0, 31, 10}) < 0.01f);  // once per pull
+    clean(); fresh();
+
+    // Portals: step in one, come out of the other at the same speed, and don't bounce back
+    pressMod("Portal Gun [RG + RT / LT]");
+    sim::in.rightGrab = true; frames(2);
+    sim::in.rightTrigger = 1; frames(1); sim::in.rightTrigger = 0;
+    sim::right.rot = yaw(kPi / 2); sim::in.leftTrigger = 1; frames(1);
+    sim::in = {}; frames(2);
+    CHECK(sim::pos.y == 1);
+    sim::head.pos = {0, 3, 9.7f}; sim::vel = {0, 0, 5};
+    Vec3 from = sim::pos;
+    frames(1);
+    CHECK(length(sim::pos - from - (Vec3{9.7f, 3, 0} - sim::head.pos)) < 0.05f && sim::vel.z == 5);
+    Vec3 out = sim::pos;
+    sim::head.pos = {9.7f, 3, 0}; frames(5);
+    CHECK(length(sim::pos - out) < 0.01f);
+    clean(); fresh();
+
+    pressMod("Lock Height"); sim::vel = {3, -7, 2}; frames(1);
+    CHECK(sim::vel.x == 3 && std::fabs(sim::vel.y) < 0.2f);
+    clean(); fresh();
+    // Looking straight up used to stop you
+    pressMod("Strafe"); sim::head.rot = {-0.70710678f, 0, 0, 0.70710678f}; sim::vel = {3, 0, 0}; frames(1);
+    CHECK(std::fabs(length(sim::vel) - 3) < 0.01f);
+    sim::head.rot = {};
+    clean(); fresh();
+    sim::right = {{5, 5, 5}, {}};
+}
+
+static void testEnabledTab() {
+    clean();
+    std::vector<char const*> const names{"Halo", "Crown", "Tail", "Wings", "Low Gravity", "Hand Cubes", "Fireflies", "Speed Boost", "Compass"};
+    sim::in.y = true; frames(16);
+    CHECK(rowText(0) == "Enabled (0)");
+    touch(0);
+    CHECK(rowText(0) == "Nothing is on yet");
+    touch(0);
+    for (auto n : names) pressMod(n);
+    touch(menu::kBack);
+    CHECK(rowText(0) == "Enabled (9)");
+    touch(0);
+    CHECK(rowText(0) == "Speed Boost" && named("Speed Boost").running);
+    dump("menu-enabled.tsv");
+    touch(0);
+    CHECK(!named("Speed Boost").enabled && !named("Speed Boost").running && rowText(0) == "Low Gravity");
+    pressMod("Speed Boost");
+    touch(menu::kBack); touch(0);
+    touch(menu::kNext);
+    CHECK(rowText(0) == "Compass" && rowText(1).empty());
+    touch(0);  // the last one on page 2: back to page 1
+    CHECK(!named("Compass").enabled && rowText(7) == "Fireflies");
+    // Locked in a public lobby, like everything else
+    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
+    frames(2);
+    touch(0);
+    CHECK(named("Speed Boost").enabled && !anyOn());
+    sim::lobby = {true, true, "x"};
+    touch(menu::kBack);
+    clean();
+}
+
+static void testMenuSettings() {
+    clean();
+    auto title = [] {
+        Vec3 at = (sim::left * Pose{menu::kTitle.pos * menu::kScales[size_t(menuSettings.size)], {}}).pos;
+        for (auto* o : live) if (o->isText && o->visible && length(o->pose.pos - at) < 1e-4f) return o->text;
+        return std::string("?");
+    };
+    auto reopen = [] { sim::in = {}; frames(2); sim::in.y = true; frames(2); };
+    pressMod("Uppercase Mode"); reopen();
+    CHECK(title() == "HYPERVIPER MENU <color=white>[1]</color>" && rowText(1) == "FLY" && rowText(menu::kNext) == ">");
+    pressMod("Lowercase Mode"); reopen();
+    CHECK(rowText(1) == "fly");
+    pressMod("Lowercase Mode"); pressMod("Underline Text"); reopen();
+    CHECK(rowText(1) == "<u>Fly</u>");
+    pressMod("Underline Text"); pressMod("Disable Page Number"); pressMod("Disable Menu Title"); pressMod("Disable Disconnect Button"); reopen();
+    CHECK(title().empty() && rowText(menu::kLeave).empty());
+    int leaves = sim::leaves;
+    touch(menu::kLeave);
+    CHECK(sim::leaves == leaves);
+    pressMod("Disable Page Number"); pressMod("Disable Menu Title"); pressMod("Disable Disconnect Button");
+    pressMod("Checkbox Buttons"); pressMod("Outline Menu"); pressMod("Halo"); reopen();
+    touch(0);
+    CHECK(rowText(0) == "[x] Halo");
+    touch(menu::kBack);
+    pressMod("Checkbox Buttons"); pressMod("Outline Menu"); pressMod("Halo");
+
+    // Right hand: opens with B, faces out of the other palm, and the left hand presses it
+    pressMod("Right Hand Menu [B]");
+    sim::in = {}; sim::in.y = true; frames(2);
+    CHECK(live.empty());
+    sim::in = {}; sim::in.b = true;
+    sim::left = {{5, 5, 5}, {}}; sim::right = {{0.3f, 1.7f, 0.4f}, {}}; frames(16);
+    CHECK(!live.empty());
+    Pose menu{sim::right.pos, Quat{0, 0, 1, 0}};
+    int clicks = sim::clicks;
+    sim::left.pos = (menu * Pose{menu::box(1).pos * menu::kScales[size_t(menuSettings.size)], {}}).pos - menu::kFingertip;
+    CHECK(sim::left.pos.x < sim::right.pos.x);
+    frames(2);
+    CHECK(sim::clicks == clicks + 1);
+    sim::left.pos = {5, 5, 5}; frames(16);
+    sim::left.pos = (menu * Pose{menu::box(menu::kBack).pos * menu::kScales[size_t(menuSettings.size)], {}}).pos - menu::kFingertip;
+    frames(2);
+    pressMod("Right Hand Menu [B]");
+    sim::left = {{-0.3f, 1.7f, 0.4f}, {}}; sim::right = {{5, 5, 5}, {}};
+    clean();
+    CHECK(live.empty());
+}
+
+// Saved mods wait until your player exists; before that there is nothing for them to change
+static void testLateStart() {
+    clean();
+    std::remove("late.txt"); std::remove("late.txt.starting");
+    loadMods("late.txt");
+    pressMod("Rain"); pressMod("Fullbright"); pressMod("Low Detail Models"); pressMod("Speed Boost");
+    restart();
+    loadMods("late.txt");
+    sim::loaded = false;
+    sim::lobby = {false, {}, {}};
+    int changes = sim::changes;
+    frames(20);
+    CHECK(!anyOn() && sim::changes == changes);
+    sim::loaded = true;
+    frames(3);
+    CHECK(sim::weather && sim::bright && sim::quality[0] == 0.4f && sim::used[0] > 6.5f);
+    clean();
+    CHECK(restored());
+    loadMods("");
+    std::remove("late.txt"); std::remove("late.txt.starting");
+}
+
 static void testMissing() {
     sim::missing = {game::Need::Move};
-    touch(0);
+    touch(1);
     touch(0);
     CHECK(!anyOn());
     CHECK(rowText(0).find("not in this version") != std::string::npos);
@@ -495,9 +726,14 @@ int main() {
     testRate();
     testSaving();
     testPico();
+    testSpeed();
+    testNewMods();
+    testEnabledTab();
+    testMenuSettings();
+    testLateStart();
     testMissing();
     CHECK(sim::clicks > 100);
-    touch(0);  // open Fly for the pictures
+    touch(1);  // open Fly for the pictures
     touch(0);
     touch(3);
     CHECK(rowText(0) == "Fly [A]");

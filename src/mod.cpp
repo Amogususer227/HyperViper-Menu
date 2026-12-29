@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "game.hpp"
 #include "log.hpp"
@@ -25,12 +27,51 @@ menu::Finger finger;
 Lobby lobby = Lobby::Unknown;
 float fps = 72;
 
+bool active = false;  // mods are allowed and you are fully in the game
+
+// The main list is the Enabled tab, then the categories.
+constexpr int kEnabledTab = 0;
+Category& openCategory() { return categories()[static_cast<size_t>(nav.category - 1)]; }
+std::vector<Mod*> enabledMods() {
+    std::vector<Mod*> list;
+    for (auto& c : categories())
+        if (!c.alwaysAllowed)
+            for (auto& m : c.mods)
+                if (m.enabled) list.push_back(&m);
+    return list;
+}
+std::vector<Mod*> openMods() {
+    if (nav.category == kEnabledTab) return enabledMods();
+    std::vector<Mod*> list;
+    for (auto& m : openCategory().mods) list.push_back(&m);
+    return list;
+}
+std::string mainRow(int item) {
+    if (item == kEnabledTab) return "Enabled (" + std::to_string(enabledMods().size()) + ")";
+    return categories()[static_cast<size_t>(item - 1)].name;
+}
 int itemCount() {
-    auto& all = categories();
-    return static_cast<int>(nav.category < 0 ? all.size() : all[static_cast<size_t>(nav.category)].mods.size());
+    return static_cast<int>(nav.category < 0 ? categories().size() + 1 : openMods().size());
 }
 bool unlocked() {
-    return modsAllowed(lobby) || (nav.category >= 0 && categories()[static_cast<size_t>(nav.category)].alwaysAllowed);
+    return modsAllowed(lobby) || (nav.category > kEnabledTab && openCategory().alwaysAllowed);
+}
+
+// Applies the text settings. Anything in <angle brackets> is formatting and stays as it is.
+std::string styled(std::string text) {
+    auto const& s = menuSettings;
+    for (size_t i = 0; i < text.size(); i++) {
+        if (text[i] == '<')
+            if (size_t end = text.find('>', i); end != text.npos) { i = end; continue; }
+        auto c = static_cast<unsigned char>(text[i]);
+        if (s.lower) text[i] = static_cast<char>(std::tolower(c));
+        if (s.upper) text[i] = static_cast<char>(std::toupper(c));
+    }
+    if (text.empty()) return text;
+    if (s.smallCaps) text = "<smallcaps>" + text + "</smallcaps>";
+    if (s.underline) text = "<u>" + text + "</u>";
+    if (s.strike) text = "<s>" + text + "</s>";
+    return text;
 }
 
 class MenuView {
@@ -41,6 +82,7 @@ public:
         close();
         auto cube = [](Vec3 size) { return Object::shape(Shape::Cube, size, {}, false); };
         panel_ = cube(menu::kPanel.size);
+        outline_ = cube(kOutline.size);
         pointer_ = Object::shape(Shape::Ball, {0.01f, 0.01f, 0.01f}, {}, false);
         title_ = Object::text(menu::kTitle.size, {});
         status_ = Object::text(menu::kStatus.size, {});
@@ -54,7 +96,7 @@ public:
     }
 
     void close() {
-        for (auto* o : {&panel_, &title_, &status_, &footer_, &pointer_}) o->destroy();
+        for (auto* o : {&panel_, &outline_, &title_, &status_, &footer_, &pointer_}) o->destroy();
         for (auto& r : rows_) { r.box.destroy(); r.text.destroy(); }
     }
 
@@ -68,12 +110,17 @@ public:
             statusAt_ = now;
             std::string s = lobbyText(lobby);
             if (menuSettings.showFps) s = "FPS: " + std::to_string(static_cast<int>(fps + 0.5f)) + "   " + s;
-            status_.setText(s);
+            status_.setText(styled(s));
         }
 
         float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(now * 2));  // fades back and forth, about every 3 seconds
         panel_.setColor(menuSettings.rainbow ? rainbow(static_cast<float>(now) * 0.15f)
                                              : lerp(theme.panelA, theme.panelB, pulse));
+        if (menuSettings.rainbowText) {
+            Color ink = rainbow(static_cast<float>(now) * 0.25f);
+            for (auto* t : {&title_, &status_, &footer_}) t->setColor(ink);
+            for (auto& row : rows_) if (row.shown) row.text.setColor(ink);
+        }
         if (flashed_ >= 0) {
             float t = std::min(1.0f, static_cast<float>(now - flashedAt_) / 0.2f);
             auto& r = rows_[idx(flashed_)];
@@ -90,6 +137,7 @@ public:
         };
         auto placeText = [&](Object& o, menu::Label const& l) { place(o, l.pos, {1, 1, 1}, menu::kTextRot); };
         place(panel_, menu::kPanel.pos, menu::kPanel.size, {});
+        if (menuSettings.outline) place(outline_, kOutline.pos, kOutline.size, {});
         placeText(title_, menu::kTitle);
         placeText(status_, menu::kStatus);
         placeText(footer_, menu::kFooter);
@@ -107,29 +155,43 @@ public:
 private:
     struct Row { Object box, text; Color color; bool shown = true; };
 
+    // Slightly bigger than the panel and just behind its front
+    static constexpr menu::Box kOutline{{0.0485f, 0, 0}, {0.01f, 0.312f, 0.3945f}};
     static size_t idx(int i) { return static_cast<size_t>(i); }
 
     void refresh(menu::Theme const& theme) {
         for (auto* t : {&title_, &status_, &footer_}) t->setColor(theme.text);
         bool main = nav.category < 0;
-        int pages = menu::Navigator::pages(itemCount());
-        title_.setText((main ? std::string("HyperViper Menu") : categories()[idx(nav.category)].name) +
-                       " <color=white>[" + std::to_string(nav.page + 1) + "]</color>");
-        footer_.setText("Page " + std::to_string(nav.page + 1) + " of " + std::to_string(pages));
+        auto mods = main ? std::vector<Mod*>{} : openMods();
+        int count = itemCount(), pages = menu::Navigator::pages(count);
+        std::string page = std::to_string(nav.page + 1), title;
+        if (!menuSettings.hideTitle)
+            title = main ? "HyperViper Menu" : nav.category == kEnabledTab ? "Enabled" : openCategory().name;
+        if (!menuSettings.hidePages) title += (title.empty() ? "" : " ") + ("<color=white>[" + page + "]</color>");
+        title_.setText(styled(title));
+        footer_.setText(menuSettings.hidePages ? "" : styled("Page " + page + " of " + std::to_string(pages)));
+        outline_.setVisible(menuSettings.outline);
+        outline_.setColor(theme.on);
+        pointer_.setVisible(!menuSettings.hidePointer);
         for (int i = 0; i < menu::kRows; i++) {
             int item = nav.item(i);
-            if (item >= itemCount()) { set(i, false, "", theme.off, theme.text); continue; }
-            if (main) { set(i, true, categories()[idx(item)].name, theme.off, theme.text); continue; }
-            auto const& mod = categories()[idx(nav.category)].mods[idx(item)];
+            if (item >= count) {
+                bool empty = nav.category == kEnabledTab && count == 0 && i == 0;
+                set(i, empty, "Nothing is on yet", theme.off, theme.text);
+                continue;
+            }
+            if (main) { set(i, true, mainRow(item), theme.off, theme.text); continue; }
+            auto const& mod = *mods[idx(item)];
             Color box = mod.enabled ? theme.on : theme.off;
             Color grey{0.35f, 0.35f, 0.35f};
             bool missing = !game::has(mod.need);
-            set(i, true, mod.label() + (missing ? " (not in this version)" : ""),
+            std::string check = menuSettings.checkboxes && mod.kind == Mod::Toggle ? (mod.enabled ? "[x] " : "[  ] ") : "";
+            set(i, true, check + mod.label() + (missing ? " (not in this version)" : ""),
                 missing || !unlocked() ? lerp(box, grey, 0.7f) : box, theme.text);
         }
         set(menu::kPrevious, true, "<", theme.off, theme.text);
         set(menu::kNext, true, ">", theme.off, theme.text);
-        set(menu::kLeave, game::has(game::Need::Leave), "Disconnect", theme.off, theme.text);
+        set(menu::kLeave, game::has(game::Need::Leave) && !menuSettings.hideLeave, "Disconnect", theme.off, theme.text);
         set(menu::kBack, !main, "Return", theme.off, theme.text);
         statusAt_ = -1;
     }
@@ -143,10 +205,11 @@ private:
         if (!shown) return;
         r.box.setColor(box);
         r.text.setColor(ink);
-        r.text.setText(text);
+        bool arrow = i == menu::kPrevious || i == menu::kNext;
+        r.text.setText(arrow ? text : styled(text));
     }
 
-    Object panel_, title_, status_, footer_, pointer_;
+    Object panel_, outline_, title_, status_, footer_, pointer_;
     std::array<Row, menu::kButtonCount> rows_;
     int flashed_ = -1;
     double flashedAt_ = 0, statusAt_ = -1;
@@ -156,7 +219,7 @@ private:
 void onButton(int button, Frame& f) {
     if (button == menu::kPrevious) nav.turn(-1, itemCount());
     else if (button == menu::kNext) nav.turn(1, itemCount());
-    else if (button == menu::kLeave) { if (!game::has(game::Need::Leave)) return; game::leaveLobby(); }
+    else if (button == menu::kLeave) { if (!game::has(game::Need::Leave) || menuSettings.hideLeave) return; game::leaveLobby(); }
     else if (button == menu::kBack) { if (nav.category < 0) return; nav.back(); }
     else {
         int item = nav.item(button);
@@ -165,27 +228,34 @@ void onButton(int button, Frame& f) {
             nav.open(item);
         } else {
             if (!unlocked()) return;
-            press(categories()[static_cast<size_t>(nav.category)].mods[static_cast<size_t>(item)], f);
+            press(*openMods()[static_cast<size_t>(item)], f);
+            // Switching one off in the Enabled tab takes it out of the list, which can empty the last page
+            nav.page = std::min(nav.page, menu::Navigator::pages(itemCount()) - 1);
         }
     }
     constexpr float kVolumes[]{0, 0.25f, 0.6f, 1};
     if (menuSettings.volume) game::playClick(menuSettings.sound, kVolumes[menuSettings.volume]);
-    if (menuSettings.haptics) game::vibrate(false, menuSettings.haptics == 2 ? 0.8f : 0.35f, 0.04f);
+    if (menuSettings.haptics) game::vibrate(menuSettings.rightHand, menuSettings.haptics == 2 ? 0.8f : 0.35f, 0.04f);
     view.flash(button, f.time);
     view.dirty = true;
 }
 
 void updateMenu(Frame& f) {
-    if (!f.in.y) {
+    bool onRight = menuSettings.rightHand;
+    menuOpen = onRight ? f.in.b : f.in.y;
+    if (!menuOpen) {
         finger.press(-1, f.time);
         if (view.open()) view.close();
         return;
     }
     if (!view.open()) view.build();
-    Vec3 fingertip = f.right.pos + rotate(f.right.rot, menu::kFingertip);
-    int button = menu::touchedButton(f.left, menu::kScales[static_cast<size_t>(menuSettings.size)], fingertip);
+    Pose hand = onRight ? f.right : f.left, other = onRight ? f.left : f.right;
+    // The palms face opposite ways, so the right hand's menu is turned round
+    if (onRight != menuSettings.flip) hand.rot = hand.rot * Quat{0, 0, 1, 0};
+    Vec3 fingertip = other.pos + rotate(other.rot, menu::kFingertip);
+    int button = menu::touchedButton(hand, menu::kScales[static_cast<size_t>(menuSettings.size)], fingertip);
     if (finger.press(button, f.time)) onButton(button, f);
-    view.draw(f.left, fingertip, f.time);
+    view.draw(hand, fingertip, f.time);
 }
 
 }  // namespace
@@ -216,10 +286,14 @@ void modFrame() {
 }
 
 void beforeMovement(double now) {
-    if (predictionsOn() && modsAllowed(classifyLobby(game::lobbyInfo()))) predictHands(now);
+    if (!active || !modsAllowed(classifyLobby(game::lobbyInfo()))) return;
+    auto in = game::input();
+    changeMovement(in && in->rightGrab);
+    if (predictionsOn()) predictHands(now);
 }
 
 void modFrame(double now) {
+    restoreMovement();
     restoreHands();
     static double last = -1;
     static game::Input was{};
@@ -231,24 +305,31 @@ void modFrame(double now) {
     Lobby current = classifyLobby(game::lobbyInfo());
     if (current != lobby) {
         LOGI("lobby: %s", lobbyText(current));
-        bool allowed = modsAllowed(current);
-        if (modsAllowed(lobby) != allowed) allowed ? resumeMods() : pauseMods();
         lobby = current;
         view.dirty = true;
+    }
+    if (active && !modsAllowed(lobby)) {
+        active = false;
+        pauseMods();
     }
 
     auto in = game::input();
     auto left = game::hand(true), right = game::hand(false), head = game::head();
     if (!in || !left || !right || !head) return;
+    if (!active && modsAllowed(lobby)) {  // not before you're fully in the game, or there'd be nothing to change yet
+        active = true;
+        resumeMods();
+    }
     Frame f{*in, was, *head, *left, *right, game::velocity(), game::position(), dt, now};
     was = *in;
     Vec3 vel = f.vel, pos = f.pos;
 
     updateMenu(f);
-    if (!modsAllowed(lobby)) return;
+    if (!active) return;
     tickMods(f);
     if (game::has(game::Need::Move)) {
-        if (length(f.pos - pos) > 0) game::setPosition(f.pos);
-        if (length(f.vel - vel) > 0) game::setVelocity(f.vel);
+        bool moved = length(f.pos - pos) > 0;
+        if (moved) game::setPosition(f.pos);
+        if (moved || length(f.vel - vel) > 0) game::setVelocity(f.vel);  // a long teleport stops you, so set it again
     }
 }

@@ -51,6 +51,12 @@ void tickMods(Frame& f);     // only call when the lobby allows mods
 
 // Predictions: moves your hands ahead of where they are going, by speed. It must happen before
 // the game moves you, and is undone straight after so it can't add up.
+// Speed and grip. The game sets its own values every frame before it moves you, so these go in just
+// before that and come out just after.
+void changeMovement(bool rightGrab);
+void restoreMovement();
+extern bool menuOpen;
+
 bool predictionsOn();
 void predictHands(double now);
 void restoreHands();
@@ -61,5 +67,8 @@ double frameWait(double now);
 struct MenuSettings {
     int theme = 0, size = 1, sound = 0, volume = 2, haptics = 1;
     bool rainbow = false, showFps = true, showList = true;
+    bool rightHand = false, flip = false, outline = false, checkboxes = false, hidePointer = false, hidePages = false,
+         hideTitle = false, hideLeave = false;
+    bool rainbowText = false, lower = false, upper = false, underline = false, strike = false, smallCaps = false;
 };
 extern MenuSettings menuSettings;
