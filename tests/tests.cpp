@@ -10,6 +10,7 @@
 #include "menu_state.hpp"
 #include "mod.hpp"
 #include "mods.hpp"
+#include "vtable.hpp"
 
 static int failures = 0;
 #define CHECK(x) ((x) ? void() : (failures++, void(std::printf("FAILED line %d: %s\n", __LINE__, #x))))
@@ -37,6 +38,9 @@ float rate = 90;
 std::vector<float> rates{72, 80, 90, 120};
 int clicks = 0, leaves = 0, changes = 0;
 std::set<game::Need> missing;
+game::RigPose rig{{}, {}, {}, {}, euler(0, 0, 90), euler(0, 0, -90)};  // your monkey, as others see it
+bool rigFirst = true;  // whether the game poses your monkey before or after it moves you
+int jumps = 0;
 size_t peak = 0;
 }  // namespace sim
 
@@ -67,6 +71,10 @@ std::optional<Vec3> raycast(Vec3 from, Vec3 d, float far, Vec3* normal) {
     if (normal) *normal = d * -1;
     return from + d * 10;
 }
+std::optional<RigPose> rig() { return sim::rig; }
+void setRig(RigPose const& r) { sim::rig = r; sim::changes++; }
+void rigTeleported() { sim::jumps++; }
+void watchRig(void (*)(), void (*)()) {}
 void vibrate(bool, float s, float) { if (s == 1) sim::changes++; }
 void leaveLobby() { sim::leaves++; }
 void setTimeScale(float s) { sim::timeScale = s; sim::changes++; }
@@ -105,6 +113,24 @@ void Object::addPhysics(Vec3) {}
 }  // namespace game
 
 static double now = 1;
+// Like VRRig.PostTick: from your headset, but the head's place also depends on how it was turned last time
+static game::RigPose naturalRig(Quat headBefore) {
+    Pose head{sim::head.pos + rotate(headBefore, {0, 0.1f, 0}), sim::head.rot};
+    return {{sim::head.pos, yaw(yawOf(sim::head.rot))}, head, {sim::left.pos, sim::left.rot * sim::rig.leftTwist},
+            {sim::right.pos, sim::right.rot * sim::rig.rightTwist}, sim::rig.leftTwist, sim::rig.rightTwist};
+}
+static void postTick() {
+    beforeRig();
+    sim::rig = naturalRig(sim::rig.head.rot);
+    afterRig();
+}
+static float difference(game::RigPose const& a, game::RigPose const& b) {
+    float most = 0;
+    for (auto p : {&game::RigPose::body, &game::RigPose::head, &game::RigPose::left, &game::RigPose::right})
+        most = std::max({most, length((a.*p).pos - (b.*p).pos), angleBetween((a.*p).rot, (b.*p).rot) / 57});
+    return most;
+}
+static float rigOff() { return difference(sim::rig, naturalRig(sim::head.rot)); }  // 0 = posed normally
 static void frames(int n) {
     for (int i = 0; i < n; i++) {
         now += 1 / 72.0;
@@ -115,7 +141,9 @@ static void frames(int n) {
         beforeMovement(now);
         std::copy(std::begin(sim::tunes), std::end(sim::tunes), sim::used);
         sim::slipped = sim::slip;
+        if (sim::rigFirst) postTick();
         modFrame(now);
+        if (!sim::rigFirst) postTick();
     }
 }
 
@@ -251,7 +279,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total >= 200);
+    CHECK(total >= 270);
 }
 
 static void enableAll() {
@@ -601,6 +629,125 @@ static void testNewMods() {
     sim::right = {{5, 5, 5}, {}};
 }
 
+static void testRig() {
+    clean();
+    sim::head = {{0, 2, 0}, yaw(0.4f)};
+    sim::left = {{-0.3f, 1.7f, 0.4f}, euler(10, 20, 30)};
+    sim::right = {{0.3f, 1.6f, 0.4f}, euler(-20, 10, 5)};
+    // Turning uses the same order as Unity
+    CHECK(length(rotate(euler(90, 0, 0), {0, 0, 1}) - Vec3{0, -1, 0}) < 1e-5f);
+    CHECK(length(rotate(euler(30, 90, 0), {1, 0, 0}) - Vec3{0, 0, -1}) < 1e-5f);
+    CHECK(length(rotate(euler(0, 0, 90), {1, 0, 0}) - Vec3{0, 1, 0}) < 1e-5f);
+
+    Category* tab = nullptr;
+    for (auto& c : categories()) if (c.name == "Rig") tab = &c;
+    CHECK(tab && tab->mods.size() > 70);
+    auto sane = [] {
+        for (auto* p : {&sim::rig.body, &sim::rig.head, &sim::rig.left, &sim::rig.right})
+            if (!std::isfinite(length(p->pos)) || std::fabs(dot(p->rot, p->rot) - 1) > 1e-3f) return false;
+        return true;
+    };
+    game::Input const uses[]{{}, {.a = true}, {.b = true}, {.rightGrab = true}, {.rightTrigger = 1}, {.rightGrab = true, .rightTrigger = 1},
+                             {.leftStick = {0.9f, 0.5f}}};
+    for (bool first : {true, false}) {
+        sim::rigFirst = first;
+        frames(3);
+        CHECK(rigOff() < 1e-3f);
+        for (auto& m : tab->mods) {
+            if (m.kind != Mod::Toggle) continue;
+            Vec3 pos = sim::pos, vel = sim::vel;
+            float most = 0;
+            pressMod(m.name.c_str());
+            for (auto const& use : uses) {
+                sim::in = use;
+                for (int i = 0; i < 40; i++) {
+                    frames(1);
+                    if (!sane()) { CHECK(!"a broken pose"); std::printf("  %s\n", m.name.c_str()); break; }
+                    sim::head.pos.x += 0.01f;  // walking and looking around, so freezing shows
+                    sim::head.rot = euler(20 * std::sin(float(i) * 0.3f), 90 * std::sin(float(i) * 0.2f), 0);
+                    most = std::max(most, rigOff());
+                }
+            }
+            if (most < 0.05f) { CHECK(!"changes nothing"); std::printf("  %s\n", m.name.c_str()); }
+            CHECK(length(sim::pos - pos) == 0 && length(sim::vel - vel) == 0);  // only your looks, never your movement
+            sim::in = {};
+            frames(1);
+            pressMod(m.name.c_str());
+            frames(3);
+            if (rigOff() > 1e-3f) { CHECK(!"not put back"); std::printf("  %s\n", m.name.c_str()); }
+            sim::head = {{0, 2, 0}, yaw(0.4f)};
+        }
+        // Public lobby: back to normal within one frame, and it stays that way
+        pressMod("Lay Down"); pressMod("T Pose [A]"); pressMod("Spin Head Y"); pressMod("Ghost [A]");
+        sim::in.a = true;
+        frames(5);
+        CHECK(rigOff() > 0.5f);
+        sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
+        frames(1);
+        if (first) CHECK(rigOff() < 0.02f);
+        frames(2);
+        CHECK(rigOff() < 1e-3f);
+        clean();
+        frames(3);
+        CHECK(rigOff() < 1e-3f);
+    }
+    sim::rigFirst = true;
+
+    pressMod("Lay Down"); pressMod("Ghost [A]");
+    touch(3);
+    CHECK(rowText(0) == "Ghost [A]");
+    dump("menu-rig.tsv");
+    touch(menu::kNext); touch(menu::kNext); touch(menu::kNext);
+    dump("menu-rig2.tsv");
+    touch(menu::kBack);
+    clean();
+    sim::head = {{0, 2, 0}, yaw(0.4f)};
+
+    // What a few of them should look like
+    auto up = [] { return rotate(sim::rig.body.rot, {0, 1, 0}); };
+    pressMod("Lay Down"); frames(2);
+    CHECK(std::fabs(up().y) < 0.01f);
+    pressMod("Upside Down Body"); frames(2);
+    CHECK(up().y < -0.99f && !named("Lay Down").enabled);  // one body pose at a time
+    CHECK(length(sim::rig.left.pos - sim::left.pos) < 1e-3f);  // hands stay on your real ones
+    pressMod("Upside Down Rig Full"); frames(2);
+    CHECK(up().y < -0.99f && length(sim::rig.left.pos - sim::left.pos) > 0.3f);
+    clean(); frames(2);
+    pressMod("T Pose [A]"); sim::in.a = true; frames(2);
+    CHECK(std::fabs(length(sim::rig.left.pos - sim::rig.right.pos) - 2) < 0.01f);
+    clean(); frames(2);
+    pressMod("Ghost [A]"); sim::in.a = true; frames(2); sim::in.a = false; frames(2);
+    Vec3 stood = sim::rig.body.pos;
+    sim::head.pos.x += 5; frames(5);
+    CHECK(length(sim::rig.body.pos - stood) < 1e-3f);
+    sim::in.a = true; frames(2); sim::in.a = false; frames(2);
+    CHECK(rigOff() < 1e-3f);
+    pressMod("Ghost [A]");
+    int jumps = sim::jumps;
+    pressMod("Invisible [B]"); sim::in.b = true; frames(3);
+    CHECK(sim::rig.body.pos.y < -90000 && sim::jumps == jumps + 1);
+    pressMod("Reset Rig"); frames(3);
+    CHECK(rigOff() < 1e-3f && !named("Invisible [B]").enabled && sim::jumps == jumps + 2);
+    sim::in = {};
+    pressMod("Rig Physics [RT]"); sim::in.rightTrigger = 1; sim::vel = {}; frames(36);
+    CHECK(sim::rig.body.pos.y < sim::head.pos.y - 0.5f);
+    clean();
+    sim::head = {{0, 2, 0}, {}}; sim::left = {{-0.3f, 1.7f, 0.4f}, {}}; sim::right = {{5, 5, 5}, {}};
+
+    // Finding the game's own method in a class, at any place, without touching anything else
+    uintptr_t code = 0x1000, method = 0x2000, hook = 0x3000;
+    std::vector<uintptr_t> memory(80, 7), before;
+    for (size_t i : {20u, 51u}) { memory[i] = code; memory[i + 1] = method; }
+    memory[30] = code; memory[79] = code;
+    before = memory;
+    auto ptr = [](uintptr_t v) { return reinterpret_cast<void*>(v); };
+    CHECK(replaceTableEntries(memory.data(), memory.data() + memory.size(), ptr(method), ptr(code), ptr(hook)) == ptr(code));
+    CHECK(memory[20] == hook && memory[51] == hook);
+    memory[20] = memory[51] = code;
+    CHECK(memory == before);
+    CHECK(!replaceTableEntries(memory.data(), memory.data() + memory.size(), ptr(0x9), ptr(code), ptr(hook)) && memory == before);
+}
+
 static void testEnabledTab() {
     clean();
     std::vector<char const*> const names{"Halo", "Crown", "Tail", "Wings", "Low Gravity", "Hand Cubes", "Fireflies", "Speed Boost", "Compass"};
@@ -728,6 +875,7 @@ int main() {
     testPico();
     testSpeed();
     testNewMods();
+    testRig();
     testEnabledTab();
     testMenuSettings();
     testLateStart();

@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "il2cpp.hpp"
 
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+
+
 #include <vector>
 
 #include "log.hpp"
+#include "vtable.hpp"
 
 struct Il2CppDomain;
 struct Il2CppAssembly;
@@ -159,6 +165,24 @@ Il2CppObject* readStaticObject(FieldInfo* f) {
     Il2CppObject* out = nullptr;
     if (f) api.field_static_get_value(f, &out);
     return out;
+}
+
+void* replaceVirtual(Il2CppClass* c, MethodInfo const* m, void* hook) {
+    if (!c || !m || !m->methodPointer) return nullptr;
+    // The table is at the end of the class. Where exactly depends on the Unity version, so look for the
+    // method itself, without leaving the memory the class is in.
+    constexpr uintptr_t kMost = 0x140 + 16 * 600;
+    auto begin = reinterpret_cast<uintptr_t>(c), end = begin;
+    std::ifstream maps("/proc/self/maps");
+    for (std::string line; std::getline(maps, line);) {
+        unsigned long long from = 0, to = 0;
+        char access[5] = "";
+        if (std::sscanf(line.c_str(), "%llx-%llx %4s", &from, &to, access) != 3) continue;
+        if (begin < from || begin >= to) continue;
+        if (access[0] == 'r' && access[1] == 'w') end = std::min<uintptr_t>(begin + kMost, to);
+        break;
+    }
+    return replaceTableEntries(reinterpret_cast<uintptr_t*>(begin), reinterpret_cast<uintptr_t*>(end), m, m->methodPointer, hook);
 }
 
 void* unboxRaw(Il2CppObject* boxed) { return api.object_unbox(boxed); }

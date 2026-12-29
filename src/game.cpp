@@ -39,6 +39,11 @@ std::array<F, 5> tuneField;
 M playerSlip, bodySetCollisions;
 F realTimeField, frozenField, layersField, leftTriggerField, rightTriggerField, leftStickField, rightStickField,
     skyInstance, lightInstance, lightField;
+M rigPost;
+F localRig, rigTeleportField, mapTarget, mapTwist;
+std::array<F, 3> rigParts;  // head, left, right
+C rigClass;
+enum { kNotYet, kHooked, kFailed } rigHook = kNotYet;
 C tmpClass, rigidbodyClass, audioSourceClass;
 
 // Unity objects can be destroyed while their C# half still exists.
@@ -219,6 +224,15 @@ bool init() {
     tagVibrate = findMethod(tagger, "StartVibration", {BOOL, FLT, FLT});
     netLeave = findMethod(net, "ReturnToSinglePlayer");
 
+    rigClass = findClass(kGame, "", "VRRig");
+    auto* map = findClass(kGame, "", "VRMap");
+    rigPost = findMethod(rigClass, "PostTick");
+    localRig = findField(rigClass, "gLocalRig");
+    rigTeleportField = findField(rigClass, "justTeleportedSendsRemaining");
+    rigParts = {findField(rigClass, "head"), findField(rigClass, "leftHand"), findField(rigClass, "rightHand")};
+    mapTarget = findField(map, "rigTarget");
+    mapTwist = findField(map, "trackingRotationOffset");
+
     timeSetScale = findMethod(time, "set_timeScale", {FLT});
     skyInstance = findField(sky, "instance");
     skySet = findMethod(sky, "SetTimeOfDay", {INT, BOOL});
@@ -280,6 +294,7 @@ bool has(Need n) {
         case Need::Volume: return listenerVolume;
         case Need::Physics: return goAddComponent && rigidbodyClass && bodySetVel;
         case Need::Leave: return netLeave;
+        case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
     }
     return false;
 }
@@ -402,6 +417,63 @@ std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance, Vec3* nor
 
 void vibrate(bool leftHand, float strength, float seconds) {
     if (auto* t = singleton(taggerInstance)) call(tagVibrate, t, leftHand, strength, seconds);
+}
+
+// ---- Your monkey ----
+namespace {
+struct RigParts { Il2CppObject *body, *head, *left, *right; };
+std::optional<RigParts> rigTransforms() {
+    auto* r = singleton(localRig);
+    if (!r || !has(Need::Rig)) return std::nullopt;
+    auto target = [r](size_t i) { return field<Il2CppObject*>(field<Il2CppObject*>(r, rigParts[i]), mapTarget); };
+    RigParts p{call(componentGetTransform, r), target(0), target(1), target(2)};
+    if (!isAlive(p.body) || !isAlive(p.head) || !isAlive(p.left) || !isAlive(p.right)) return std::nullopt;
+    return p;
+}
+using PostTick = void (*)(Il2CppObject*, MethodInfo const*);
+PostTick originalPostTick;
+void (*beforeRig)();
+void (*afterRig)();
+void postTickHook(Il2CppObject* self, MethodInfo const* m) {  // runs for everyone's monkey
+    bool mine = self && self == il2cpp::readStaticObject(localRig);
+    if (mine) beforeRig();
+    originalPostTick(self, m);
+    if (mine) afterRig();
+}
+}  // namespace
+
+std::optional<RigPose> rig() {
+    auto p = rigTransforms();
+    if (!p) return std::nullopt;
+    auto body = poseOf(p->body), head = poseOf(p->head), left = poseOf(p->left), right = poseOf(p->right);
+    if (!body || !head || !left || !right) return std::nullopt;
+    auto twist = [](size_t i) {
+        auto d = field<Vec3>(field<Il2CppObject*>(singleton(localRig), rigParts[i]), mapTwist);
+        return euler(d.x, d.y, d.z);
+    };
+    return RigPose{*body, *head, *left, *right, twist(1), twist(2)};
+}
+void setRig(RigPose const& r) {
+    auto p = rigTransforms();
+    if (!p) return;
+    // The body first, because the others are attached to it
+    for (auto [t, pose] : {std::pair{p->body, r.body}, {p->head, r.head}, {p->left, r.left}, {p->right, r.right}}) {
+        call(trSetPos, t, pose.pos);
+        call(trSetRot, t, pose.rot);
+    }
+}
+void rigTeleported() {
+    int sends = 3;
+    if (auto* r = singleton(localRig); r && rigTeleportField) il2cpp::writeField(r, rigTeleportField, &sends);
+}
+void watchRig(void (*before)(), void (*after)()) {
+    if (rigHook != kNotYet || !has(Need::Rig) || !singleton(localRig)) return;
+    beforeRig = before;
+    afterRig = after;
+    originalPostTick = reinterpret_cast<PostTick>(rigPost->methodPointer);
+    rigHook = il2cpp::replaceVirtual(rigClass, rigPost, reinterpret_cast<void*>(postTickHook)) ? kHooked : kFailed;
+    if (rigHook == kFailed) LOGE("couldn't follow your monkey's pose, so the Rig tab stays off");
+    else LOGI("rig ready");
 }
 
 void setTimeScale(float s) {

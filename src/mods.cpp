@@ -12,6 +12,7 @@
 
 #include "log.hpp"
 #include "menu_state.hpp"
+#include "rig.hpp"
 
 using game::Need, game::Object, game::Shape, game::Tune, game::Quality;
 using In = game::Input;
@@ -596,6 +597,8 @@ std::vector<Category> build() {
     }});
 
     auto g = [](char const* n, void (*tick)(Frame&)) { return toggle(n, Need::Move, tick, nullptr, nullptr, kGravityGroup); };
+    all.push_back(rigCategory());
+
     all.push_back({"Gravity", {
         g("Low Gravity", gravity<40>), g("Moon Gravity", gravity<17>), g("Mars Gravity", gravity<38>),
         g("Zero Gravity", gravity<0>), g("High Gravity", gravity<170>), g("Jupiter Gravity", gravity<250>),
@@ -1063,7 +1066,7 @@ void press(Mod& m, Frame& f) {
     } else if (m.tick) {
         m.tick(f);
     }
-    if (m.kind != Mod::Action) save();
+    save();  // also after an action, because Reset Rig switches mods off
 }
 
 void pauseMods() {
@@ -1142,6 +1145,7 @@ void tickMods(Frame& f) {
     if (session.start < 0) session.start = f.time;
     session.frames++;
     noclipWanted = false;
+    rigInput(f);
     for (auto& c : categories())
         for (auto& m : c.mods)
             if (m.running && m.tick) m.tick(f);

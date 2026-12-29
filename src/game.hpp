@@ -26,7 +26,7 @@ MethodInfo const* updateMethod();  // GTPlayer.LateUpdate, called once per frame
 // only the mods that need it are unavailable.
 enum class Need {
     None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
-    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave
+    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig
 };
 bool has(Need n);
 
@@ -56,6 +56,17 @@ void setController(bool left, Vec3 p);
 std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance, Vec3* normal = nullptr);
 void vibrate(bool leftHand, float strength, float seconds);
 void leaveLobby();
+
+// Your monkey, as you and others see it. The game sets this from your headset every frame.
+struct RigPose {
+    Pose body, head, left, right;
+    Quat leftTwist, rightTwist;  // how the hands are turned compared to your real ones
+};
+std::optional<RigPose> rig();
+void setRig(RigPose const& r);
+void rigTeleported();  // the next few updates are shown as a jump
+// Calls these around the game's own posing of your monkey, every frame.
+void watchRig(void (*before)(), void (*after)());
 
 // How the world looks and sounds to you
 void setTimeScale(float s);

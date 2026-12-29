@@ -48,6 +48,20 @@ inline Quat lookAlong(Vec3 d) {
     float pitch = -std::asin(std::fmin(1.0f, std::fmax(-1.0f, d.y)));
     return yaw(std::atan2(d.x, d.z)) * Quat{std::sin(pitch / 2), 0, 0, std::cos(pitch / 2)};
 }
+// Degrees, in the same order as Unity's Quaternion.Euler.
+inline Quat euler(float x, float y, float z) {
+    float h = kPi / 360;
+    return yaw(y * 2 * h) * Quat{std::sin(x * h), 0, 0, std::cos(x * h)} * Quat{0, 0, std::sin(z * h), std::cos(z * h)};
+}
+inline float dot(Quat a, Quat b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+inline float angleBetween(Quat a, Quat b) { return std::acos(std::fmin(1.0f, std::fabs(dot(a, b)))) * 360 / kPi; }
+// Part of the way from `a` to `b`, the short way round.
+inline Quat mix(Quat a, Quat b, float t) {
+    float s = dot(a, b) < 0 ? -t : t, k = 1 - t;
+    Quat q{a.x * k + b.x * s, a.y * k + b.y * s, a.z * k + b.z * s, a.w * k + b.w * s};
+    float n = 1 / std::sqrt(dot(q, q));
+    return {q.x * n, q.y * n, q.z * n, q.w * n};
+}
 inline Color lerp(Color a, Color b, float t) {
     return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1};
 }

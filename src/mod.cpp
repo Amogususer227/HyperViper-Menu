@@ -17,6 +17,7 @@
 #include "log.hpp"
 #include "menu_state.hpp"
 #include "mods.hpp"
+#include "rig.hpp"
 
 namespace {
 
@@ -292,6 +293,11 @@ void beforeMovement(double now) {
     if (predictionsOn()) predictHands(now);
 }
 
+void beforeRig() { restoreRig(); }
+void afterRig() {
+    if (active && modsAllowed(classifyLobby(game::lobbyInfo()))) poseRig();
+}
+
 void modFrame(double now) {
     restoreMovement();
     restoreHands();
@@ -320,6 +326,7 @@ void modFrame(double now) {
         active = true;
         resumeMods();
     }
+    game::watchRig(beforeRig, afterRig);
     Frame f{*in, was, *head, *left, *right, game::velocity(), game::position(), dt, now};
     was = *in;
     Vec3 vel = f.vel, pos = f.pos;
