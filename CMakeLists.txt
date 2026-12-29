@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(hyperviper-menu VERSION 0.1.0 LANGUAGES CXX)
 
+option(HV_FORCE_ALLOW_ALL_LOBBIES "Explicit development override for lobby restrictions" OFF)
+
 if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Build with scripts/build.ps1, which sets up the Android NDK.")
 endif()
@@ -16,6 +18,9 @@ foreach(target mod-common hyperviper-menu-scotland2 hyperviper-menu)
     target_compile_options(${target} PRIVATE -Wall -Wextra -fvisibility=hidden)
     target_compile_definitions(${target} PRIVATE
         MOD_ID="${PROJECT_NAME}" MOD_VERSION="${PROJECT_VERSION}")
+    if(HV_FORCE_ALLOW_ALL_LOBBIES)
+        target_compile_definitions(${target} PRIVATE HV_FORCE_ALLOW_ALL_LOBBIES=1)
+    endif()
 endforeach()
 set_target_properties(mod-common PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

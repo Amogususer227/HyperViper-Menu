@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "il2cpp.hpp"
+#include "lobby_gate.hpp"
 #include "math.hpp"
 
 namespace game {
@@ -29,6 +30,7 @@ enum class Need {
 };
 bool has(Need n);
 
+LobbyInfo lobbyInfo();
 std::optional<Input> input();
 std::optional<Pose> hand(bool left);
 std::optional<Pose> head();

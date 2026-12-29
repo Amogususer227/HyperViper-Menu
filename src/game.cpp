@@ -21,8 +21,8 @@ using C = Il2CppClass*;
 
 // Required: the mod won't start without these.
 M goCreatePrimitive, goGetTransform, goGetComponent, goSetLayer, objDestroy, trGetPos, trGetRot,
-    trSetPos, trSetRot, trSetScale, rendererGetMaterial, materialSetColor, playerUpdate,
-    componentGetTransform;
+    trSetPos, trSetRot, trSetScale, rendererGetMaterial, materialSetColor, netInRoom, netIsPrivate,
+    netGameMode, playerUpdate, componentGetTransform;
 F cachedPtr, netInstance, taggerInstance, leftHandField, rightHandField, pollerInstance, leftGrabField,
     rightGrabField, xField, yField, aField, bField, headField;
 C goClass, rendererClass, colliderClass;
@@ -169,6 +169,9 @@ bool init() {
     need(cachedPtr, findField(object, "m_CachedPtr"));
 
     need(netInstance, findField(net, "Instance"));
+    need(netInRoom, findMethod(net, "get_InRoom"));
+    need(netIsPrivate, findMethod(net, "get_SessionIsPrivate"));
+    need(netGameMode, findMethod(net, "get_GameModeString"));
     need(taggerInstance, findField(tagger, "_instance"));
     need(leftHandField, findField(tagger, "leftHandTransform"));
     need(rightHandField, findField(tagger, "rightHandTransform"));
@@ -322,6 +325,18 @@ bool has(Need n) {
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
     }
     return false;
+}
+
+LobbyInfo lobbyInfo() {
+    LobbyInfo info;
+    auto* net = singleton(netInstance);
+    if (!net) return info;
+    info.inRoom = il2cpp::unbox<bool>(invoke(netInRoom, net, nullptr, true));
+    if (!info.inRoom.value_or(false)) return info;
+    info.isPrivate = il2cpp::unbox<bool>(invoke(netIsPrivate, net, nullptr, true));
+    auto mode = invoke(netGameMode, net, nullptr, true);
+    if (mode.ok && mode.value) info.gameMode = il2cpp::toString(mode.value);
+    return info;
 }
 
 void leaveLobby() {

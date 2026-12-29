@@ -1,11 +1,15 @@
 # HyperViper Menu
 
-A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 15 categories, 331 mods
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 15 categories, 342 mods
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings.
 
-Mods run without lobby-based restrictions. They change only your own player and what you see; none of
+By default, mods run only outside a lobby or in private/modded lobbies. Public and unknown lobbies
+lock mods until the lobby state is safe. Mods change only your own player and what you see; none of
 them target other players. Modding can still get your account banned.
+
+The lobby restriction has an explicit CMake override:
+`-DHV_FORCE_ALLOW_ALL_LOBBIES=ON`. It is off by default.
 
 ## HyperViper Launcher
 

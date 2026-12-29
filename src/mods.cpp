@@ -384,8 +384,8 @@ Props<6> tail;
 
 // ---- HUD ----
 Object hudText;
-bool hudSpeed, hudHeight, hudFps, hudClock, hudTravel, hudCompass, hudTimer, hudCoords, hudPlaytime,
-    hudFrames, hudFrameTime, hudAverage, hudMemory;
+bool hudSpeed, hudHeight, hudFps, hudClock, hudLobby, hudTravel, hudCompass, hudTimer, hudCoords, hudPlaytime,
+    hudFrames, hudFrameTime, hudAverage, hudMemory, hudAngle;
 struct { double start = -1; long frames = 0; } session;
 double timerStart = 0;
 float travelled = 0, fps = 72;
@@ -400,8 +400,8 @@ long memoryUsed() {
 void hud(Frame& f) {
     static Every ready;
     static int shown = 0;
-    int lines = hudSpeed + hudHeight + hudFps + hudClock + hudTravel + hudCompass + hudTimer + hudCoords + hudPlaytime +
-                hudFrames + hudFrameTime + hudAverage + hudMemory;
+    int lines = hudSpeed + hudHeight + hudFps + hudClock + hudLobby + hudTravel + hudCompass + hudTimer + hudCoords + hudPlaytime +
+                hudFrames + hudFrameTime + hudAverage + hudMemory + hudAngle;
     if (!lines) { hudText.destroy(); return; }
     float height = std::max(0.06f, 0.022f * static_cast<float>(lines));  // grows, so the text stays readable
     if (!hudText.alive() || lines != shown) { hudText.destroy(); hudText = Object::text({0.3f, height}, {1, 0.75f, 0.49f}); ready.last = -1; }
@@ -425,11 +425,16 @@ void hud(Frame& f) {
         auto* now = std::localtime(&t);
         line("%02d:%02d", now->tm_hour, now->tm_min);
     }
+    if (hudLobby) line("%s", lobbyText(classifyLobby(game::lobbyInfo())));
     if (hudTravel) line("Travelled %.0f m", travelled);
     if (hudCompass) {
         constexpr char const* names[]{"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
         int i = static_cast<int>(std::lround(yawOf(f.head.rot) / (kPi / 4)) + 8) % 8;
         line("Facing %s", names[i]);
+    }
+    if (hudAngle) {
+        Vec3 d = forward(f.head.rot);
+        line("Angle %.0f, %.0f", yawOf(f.head.rot) * 180 / kPi, std::asin(std::clamp(d.y, -1.0f, 1.0f)) * 180 / kPi);
     }
     if (hudTimer) { int t = static_cast<int>(clock_ - timerStart); line("%d:%02d", t / 60, t % 60); }
     if (hudCoords) line("%.1f, %.1f, %.1f", f.pos.x, f.pos.y, f.pos.z);
@@ -593,6 +598,39 @@ std::vector<Category> build() {
         toggle("Speed Limit", Need::Move, [](Frame& f) { if (length(f.vel) > 8) f.vel = normalized(f.vel) * 8; }),
         toggle("Slow Motion", Need::TimeScale, [](Frame&) { game::setTimeScale(0.5f); }, [] { game::setTimeScale(1); }, nullptr, kTime),
         toggle("Fast Motion", Need::TimeScale, [](Frame&) { game::setTimeScale(1.5f); }, [] { game::setTimeScale(1); }, nullptr, kTime),
+        toggle("Cinematic Slow Motion", Need::TimeScale, [](Frame&) { game::setTimeScale(0.25f); }, [] { game::setTimeScale(1); }, nullptr, kTime),
+        toggle("Cinematic Fast Motion", Need::TimeScale, [](Frame&) { game::setTimeScale(1.25f); }, [] { game::setTimeScale(1); }, nullptr, kTime),
+        toggle("Launch Burst [Both Triggers]", Need::Move, [](Frame& f) {
+            static bool was = false;
+            bool both = f.in.leftTrigger > 0.5f && f.in.rightTrigger > 0.5f;
+            if (both && !was) f.vel = f.vel + forward(f.head.rot) * 12 + kUp * 5;
+            was = both;
+        }),
+        toggle("Cruise Assist", Need::Touch, [](Frame& f) {  // in the air, you don't lose the speed you had
+            static float best = 0;
+            float now = length({f.vel.x, 0, f.vel.z});
+            if (game::touching(true) || game::touching(false)) { best = std::min(now, 20.0f); return; }
+            if (now > 1 && now < best) f.vel = {f.vel.x * best / now, f.vel.y, f.vel.z * best / now};
+            else best = std::min(now, 20.0f);
+        }),
+        toggle("Side Glide [LS]", Need::Move, [](Frame& f) {
+            if (std::fabs(f.in.leftStick.x) > 0.3f) push(f, flat(right(f.head.rot)) * (f.in.leftStick.x * 15));
+        }),
+        toggle("Hop Assist", Need::Touch, [](Frame& f) {  // a little extra height when you push off
+            static bool was = false;
+            bool now = game::touching(true) || game::touching(false);
+            if (was && !now && f.vel.y > 1) f.vel.y = std::min(f.vel.y * 1.3f, std::max(f.vel.y, 12.0f));
+            was = now;
+        }),
+        toggle("Soft Bounce", Need::Touch, [](Frame& f) {
+            static bool was = false;
+            static Vec3 before;
+            bool now = game::touching(true) || game::touching(false);
+            if (now && !was && before.y < -1) f.vel.y = -before.y * 0.4f;
+            was = now;
+            before = f.vel;
+        }),
+        toggle("Anchor Movement [LG]", Need::Move, [](Frame& f) { if (f.in.leftGrab) f.vel = kUp * (kGravity * f.dt); }),
         toggle("Freeze Movement", Need::Freeze, [](Frame&) { game::setFrozen(true); }, [] { game::setFrozen(false); }),
     }});
 
@@ -607,6 +645,9 @@ std::vector<Category> build() {
         g("Gravity to Right Hand", [](Frame& f) { push(f, kUp * kGravity + normalized(f.right.pos - f.head.pos) * kGravity); }),
         g("Pulsing Gravity", [](Frame& f) { push(f, kUp * (kGravity * (1 + std::sin(seconds() * 2)))); }),
         toggle("Feather Falling", Need::Move, [](Frame& f) { f.vel.y = std::max(f.vel.y, -2.5f); }),
+        toggle("Gentle Landing", Need::Raycast, [](Frame& f) {  // slows you just before the ground
+            if (f.vel.y < -3 && game::raycast(f.head.pos, kUp * -1, 1 - f.vel.y * 0.3f)) f.vel.y = -3;
+        }),
         toggle("Float [Hold RT]", Need::Move, [](Frame& f) { if (f.in.rightTrigger > 0.5f) push(f, kUp * kGravity); }),
         toggle("Slam Down [LT]", Need::Move, [](Frame& f) { if (f.in.leftTrigger > 0.5f) push(f, kUp * -45); }),
     }});
@@ -894,10 +935,10 @@ std::vector<Category> build() {
 
     all.push_back({"Info Display", {
         flag<&hudSpeed>("Speed"), flag<&hudHeight>("Height"), flag<&hudFps>("FPS"), flag<&hudClock>("Clock"),
-        flag<&hudTravel>("Distance Travelled"), flag<&hudCompass>("Compass"),
+        flag<&hudLobby>("Lobby Type"), flag<&hudTravel>("Distance Travelled"), flag<&hudCompass>("Compass"),
         toggle("Stopwatch", Need::None, nullptr, clearFlag<&hudTimer>, [] { hudTimer = true; timerStart = clock_; }),
         flag<&hudCoords>("Coordinate Overlay"), flag<&hudPlaytime>("Playtime Overlay"), flag<&hudFrames>("Frame Counter Overlay"),
-        flag<&hudFrameTime>("Frametime Counter"), flag<&hudAverage>("Average FPS Counter"), flag<&hudMemory>("Memory Overlay"),
+        flag<&hudFrameTime>("Frametime Counter"), flag<&hudAverage>("Average FPS Counter"), flag<&hudMemory>("Memory Overlay"), flag<&hudAngle>("Angle Overlay"),
         action("Reset Distance", Need::None, [](Frame&) { travelled = 0; }),
     }});
 

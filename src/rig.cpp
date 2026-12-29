@@ -314,6 +314,11 @@ Category rigCategory() {
             for (auto* p : {&r.left, &r.right}) { p->rot = randomTurn(); p->pos = p->pos + forward(p->rot) * 3; }
         }>("Spaz Rig Hands [A]"),
         pose<kLimbs, [](P& r) { hands(r, at(r, -0.08f, -0.03f, 0), at(r, 0.08f, -0.03f, 0), r.body.rot * euler(0, 180, 180)); }>("Paralyze Rig"),
+        pose<kLimbs, [](P& r) {  // limp on the floor
+            move(r, kUp * -0.35f);
+            turnAll(r, euler(80, headYaw(), 25));
+            hands(r, at(r, -0.35f, -0.3f, 0.1f), at(r, 0.3f, -0.45f, 0.1f), r.body.rot * euler(0, 0, 90));
+        }>("Ragdoll Rig"),
         pose<kLimbs, [](P& r) { hands(r, at(r, 0.2f, -0.35f, 0), at(r, -0.2f, -0.35f, 0), r.body.rot); }>("Chicken Rig"),
         pose<kLimbs, [](P& r) {
             hands(r, at(r, -0.08f, -0.03f, 0), at(r, 0.08f, -0.03f, 0), r.body.rot * euler(0, 180, 180));
