@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Builds HyperViper-Launcher.apk with the current menu inside. Usage: python launcher/build.py [output.apk]
+"""Builds HyperViper-Launcher.apk with the current menus inside. Usage: python launcher/build.py [output.apk]
 
 Needs the Android SDK (ANDROID_HOME), a JDK, the NDK, and extern/frida/frida-inject. The APK trusts updates
 only from the PC it was built on: both keys are in the .hyperviper folder in your user folder. Keep them private.
@@ -37,10 +37,14 @@ def run(*command):
         sys.exit(f"{Path(str(command[0])).name} failed:\n{r.stdout}{r.stderr}")
 
 
-menu = hv.Builder(ROOT)
-menu.refresh()
-if menu.state != "ready":
-    sys.exit("The menu doesn't compile, so there is nothing to put in the launcher.")
+menus = hv.builders(root=ROOT)
+if len(menus) != 2:
+    sys.exit("The Animal Company source is missing.")
+for menu in menus:
+    menu.refresh()
+    if menu.state != "ready":
+        sys.exit(f"{menu.game.title} doesn't compile, so there is nothing to put in the launcher.")
+menu = menus[0]
 
 keystore, password = hv.KEYS / "launcher.keystore", hv.KEYS / "launcher-password.txt"
 if not keystore.exists():  # the headset only accepts app updates signed with the same keystore
@@ -52,8 +56,9 @@ with tempfile.TemporaryDirectory(prefix="hv-apk-") as t:
     work = Path(t)
     assets = work / "assets"
     assets.mkdir()
-    (assets / "menu.zip").write_bytes(menu.zip)
-    (assets / "menu.txt").write_text(menu.manifest)
+    for m, place in zip(menus, ("menu", "menu-ac")):
+        (assets / f"{place}.zip").write_bytes(m.zip)
+        (assets / f"{place}.txt").write_text(m.manifest)
     name = publish.repository()
     (assets / "online.txt").write_text(publish.update_url(name) if name else "")
     (assets / "update-key.der").write_bytes(menu.key.public_key().public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo))
@@ -73,5 +78,5 @@ with tempfile.TemporaryDirectory(prefix="hv-apk-") as t:
     run("java", "-jar", tools / "lib/apksigner.jar", "sign", "--ks", keystore, "--ks-pass", f"file:{password}", "--out", out, work / "aligned.apk")
     run("java", "-jar", tools / "lib/apksigner.jar", "verify", out)
 Path(str(out) + ".idsig").unlink(missing_ok=True)
-print(f"Built {out} ({out.stat().st_size / 1e6:.0f} MB), menu build {menu.manifest.split()[0]}, "
+print(f"Built {out} ({out.stat().st_size / 1e6:.0f} MB), builds {menus[0].manifest.split()[0]} (GT) and {menus[1].manifest.split()[0]} (AC), "
       + (f"updates from github.com/{name}" if name else "updates only on the home network (no GitHub page set)"))

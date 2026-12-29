@@ -19,8 +19,14 @@ for f in ("CMakeLists.txt", "LICENSE"):
     shutil.copy(ROOT / f, src / f)
 logs = []
 builder = hv.Builder(src, logs.append)
+ac_src = work / "ac source"
+for d in ("src", "headset", "extern/imgui"):
+    shutil.copytree(hv.ac_root(ROOT) / d, ac_src / d)
+for f in ("CMakeLists.txt", "LICENSE"):
+    shutil.copy(hv.ac_root(ROOT) / f, ac_src / f)
+ac = hv.Builder(ac_src, logs.append, hv.AC)
 PORT, FIND = 47900, 47901
-server, find = hv.start(builder, logs.append, PORT, FIND)
+server, find = hv.start([builder, ac], logs.append, PORT, FIND)
 der = lambda k: k.public_key().public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
 (work / "good.der").write_bytes(der(builder.key))
 (work / "evil.der").write_bytes(der(ec.generate_private_key(ec.SECP256R1())))
@@ -29,8 +35,8 @@ subprocess.run(["javac", "-d", work / "classes", ROOT / "launcher/src/com/hyperv
 installed = work / "installed app"
 
 
-def app(key="good.der", folder=installed):
-    return subprocess.Popen(["java", "-cp", work / "classes", "com.hyperviper.launcher.UpdaterTest", work / key, folder],
+def app(key="good.der", folder=installed, *more):
+    return subprocess.Popen(["java", "-cp", work / "classes", "com.hyperviper.launcher.UpdaterTest", work / key, folder, *more],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
 
@@ -57,6 +63,15 @@ first = builder.manifest
 print("files:", sorted(p.name for p in installed.iterdir()))
 assert sorted(p.name for p in installed.iterdir()) == ["LICENSE", "installed", hv.LIB, "load.js", "run.sh"]
 assert (installed / hv.LIB).read_bytes() == (src / "build" / hv.LIB).read_bytes()
+
+# Animal Company, from the same server
+ac_installed = work / "installed ac"
+ac_app = app("good.der", ac_installed, "ac")
+say(f"update {pc}", "installed", ac_app)
+say(f"update {pc}", "waited=false current", ac_app)
+assert sorted(p.name for p in ac_installed.iterdir()) == ["LICENSE", "installed", hv.AC.lib, "load.js", "run.sh"]
+assert (ac_installed / hv.AC.lib).read_bytes() == (ac_src / "build" / hv.AC.lib).read_bytes()
+assert b"woosterGames.animalCompany" in (ac_installed / "run.sh").read_bytes() and b"GorillaTag" in (installed / "run.sh").read_bytes()
 
 mods = src / "src/mods.cpp"
 good = mods.read_text(encoding="utf8")

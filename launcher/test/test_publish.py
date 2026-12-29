@@ -17,6 +17,13 @@ for name, data in publish.shared_files(ROOT):
     (src / name).parent.mkdir(parents=True, exist_ok=True)
     (src / name).write_bytes(data)
 builder = hv.Builder(src, lambda m: None)
+ac_src = work / "ac source"
+for name, data in publish.shared_files(hv.ac_root(ROOT), publish.SHARED_AC):
+    (ac_src / name).parent.mkdir(parents=True, exist_ok=True)
+    (ac_src / name).write_bytes(data)
+(ac_src / "build").mkdir()
+ac = hv.Builder(ac_src, lambda m: None, hv.AC)
+ac.compile = lambda: b"pretend ac library"
 builder.compile = lambda: b"pretend library " + (src / "src/mods.cpp").read_bytes()[-40:]  # compiling is test_server.py's job
 (src / "build").mkdir()
 bare = work / "github.git"
@@ -34,6 +41,8 @@ subprocess.run(["javac", "-d", work / "classes", ROOT / "launcher/src/com/hyperv
                 ROOT / "launcher/test/UpdaterTest.java"], check=True)
 app = subprocess.Popen(["java", "-cp", work / "classes", "com.hyperviper.launcher.UpdaterTest", work / "key.der", work / "app"],
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+ac_app = subprocess.Popen(["java", "-cp", work / "classes", "com.hyperviper.launcher.UpdaterTest", work / "key.der", work / "ac app", "ac"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 failed = 0
 
 
@@ -43,17 +52,19 @@ def check(what, ok):
     print("ok  " if ok else "FAIL", what)
 
 
-def update(want):
-    app.stdin.write(f"online {url}\n")
-    app.stdin.flush()
-    got = app.stdout.readline().strip()
+def update(want, who=None, file="update.bin"):
+    who = who or app
+    who.stdin.write(f"online {url.replace('update.bin', file)}\n")
+    who.stdin.flush()
+    got = who.stdout.readline().strip()
     check(f"launcher: {got[:110]}", want in got)
 
 
 def send(**more):
     logs = []
-    publish.publish(builder, "someone/HyperViper-Menu", logs.append, remote=str(bare), **more)
-    (site / "update.bin").write_bytes(git("show", "updates:update.bin"))
+    publish.publish([builder, ac], "someone/HyperViper-Menu", logs.append, remote=str(bare), **more)
+    for f in ("update.bin", "update-ac.bin"):
+        (site / f).write_bytes(git("show", "updates:" + f))
     return logs[-1]
 
 
@@ -66,15 +77,20 @@ def refused(what, contains):
         check(f"{what}: {e}", contains in str(e) and git("for-each-ref") == before)
 
 
-update("error 404")
+update("Nothing is published there yet")
 apk = work / "x.apk"
 apk.write_bytes(b"apk")
 check("first publish", "is public" in send(apk=apk))
 update("installed")
 update("current")
+update("missing files", ac_app)  # a real build, but of the other game
+check("nothing was installed", not (work / "ac app").exists())
+update("installed", ac_app, "update-ac.bin")
+update("current", ac_app, "update-ac.bin")
 check("same build again sends nothing", "already" in send())
 check("the source on GitHub is exactly the source here",
-      set(git("ls-tree", "-r", "-z", "--name-only", "main").decode().strip("\0").split("\0")) == {n for n, _ in publish.shared_files(src)}
+      set(git("ls-tree", "-r", "-z", "--name-only", "main").decode().strip("\0").split("\0")) 
+      == {n for n, _ in publish.shared_files(src)} | {"animal-company/" + n for n, _ in publish.shared_files(ac_src, publish.SHARED_AC)}
       and git("show", "main:src/mods.cpp") == (src / "src/mods.cpp").read_bytes())
 check("commits don't name this PC's user", git("log", "--all", "--format=%an %ae %cn %ce").decode().split("\n")[0]
       == "someone someone@users.noreply.github.com someone someone@users.noreply.github.com")
@@ -107,7 +123,7 @@ mods.write_bytes(good + b"\n// broken\n")
 def broken(): raise hv.BuildError("no")
 builder.compile = broken
 refused("code that doesn't compile", "doesn't compile")
-app.stdin.close(); app.wait(); server.shutdown(); server.server_close()
+app.stdin.close(); app.wait(); ac_app.stdin.close(); ac_app.wait(); server.shutdown(); server.server_close()
 shutil.rmtree(work, onexc=lambda f, p, e: (Path(p).chmod(0o700), f(p)))
 print("FAILED" if failed else "all passed")
 sys.exit(failed != 0)

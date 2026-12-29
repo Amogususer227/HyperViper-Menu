@@ -1,22 +1,60 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compiles the menu when its source changes and offers it, signed, to HyperViper Launcher.
+"""Compiles the menus when their source changes and offers them, signed, to HyperViper Launcher.
 
-Only the three answers below exist; no other file on this PC can be requested.
+Only the answers below exist; no other file on this PC can be requested.
   UDP 47801  "HYPERVIPER?"  -> "HYPERVIPER 47800"   (how the launcher finds this PC)
   GET /update               -> four lines: ready|building|failed, error, manifest, signature
   GET /menu.zip             -> the last good build
+  GET /ac/update, /ac/menu.zip   the same for Animal Company
 """
 import base64, hashlib, http.server, io, ipaddress, json, os, re, shutil, socket, subprocess, threading, time, zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 ROOT = Path(__file__).resolve().parent.parent
-LIB = "libhyperviper-menu.so"
 HTTP_PORT, FIND_PORT = 47800, 47801
 KEYS = Path.home() / ".hyperviper"  # outside the source folder, so it can't be shared by accident
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+@dataclass(frozen=True)
+class Game:
+    title: str
+    target: str          # what CMake builds
+    headset: str         # the folder with run.sh and load.js
+    zip: str             # what the finished zip is called here
+    sources: tuple       # folders that end up in the .so
+    path: str            # in front of /update and /menu.zip
+    published: str       # its file on the "updates" branch
+
+    @property
+    def lib(self):
+        return f"lib{self.target}.so"
+
+
+GT = Game("HyperViper GT Server", "hyperviper-menu", "scripts/headset", "HyperViper-Menu", ("src",), "", "update.bin")
+AC = Game("HyperViper AC Server", "hyperviper-animal-company", "headset", "HyperViper-Animal-Company", ("src", "extern/imgui"),
+          "/ac", "update-ac.bin")
+LIB = GT.lib
+
+
+def ac_root(root=ROOT):
+    """Animal Company's source: inside this folder (as on GitHub), next to it, or in Downloads."""
+    name = "HyperViper-Animal-Company"
+    for p in (Path(root) / "animal-company", Path(root).parent / name, Path.home() / "Downloads" / name):
+        if (p / "CMakeLists.txt").is_file():
+            return p
+
+
+def builders(log=print, root=ROOT):
+    """One for each game whose source is here."""
+    found = [Builder(root, log)]
+    if ac := ac_root(root):
+        found.append(Builder(ac, log, AC))
+    return found
 
 
 def signing_key():
@@ -34,8 +72,9 @@ class BuildError(Exception):
 
 
 class Builder:
-    def __init__(self, root=ROOT, log=print):
-        self.root, self.log = Path(root), log
+    def __init__(self, root=ROOT, log=print, game=GT):
+        self.root, self.game = Path(root), game
+        self.log = lambda m: log(f"{game.title}: {m}")
         self.lock = threading.Lock()
         self.state, self.error = "building", ""
         self.zip = self.manifest = self.signature = None
@@ -44,8 +83,8 @@ class Builder:
 
     def sources(self):
         files = [self.root / "CMakeLists.txt", self.root / "LICENSE"]
-        files += [self.root / "scripts/headset" / n for n in ("run.sh", "load.js")]
-        return files + sorted(p for p in (self.root / "src").rglob("*") if p.is_file())
+        files += [self.root / self.game.headset / n for n in ("run.sh", "load.js")]
+        return files + [p for s in self.game.sources for p in sorted((self.root / s).rglob("*")) if p.is_file()]
 
     def fingerprint(self):
         h = hashlib.sha256()
@@ -95,19 +134,19 @@ class Builder:
         self.run("cmake", "-S", ".", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                  f"-DCMAKE_TOOLCHAIN_FILE={ndk}/build/cmake/android.toolchain.cmake",
                  "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-29", "-DANDROID_STL=c++_static")
-        self.run("cmake", "--build", "build", "--target", "hyperviper-menu")
-        return (self.root / "build" / LIB).read_bytes()
+        self.run("cmake", "--build", "build", "--target", self.game.target)
+        return (self.root / "build" / self.game.lib).read_bytes()
 
     def package(self, lib, source):
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             def add(name, data):  # fixed dates, so the same source always gives the same zip
                 z.writestr(zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0)), data, zipfile.ZIP_DEFLATED)
-            add(LIB, lib)
+            add(self.game.lib, lib)
             for f in self.sources():
                 name = f.relative_to(self.root).as_posix()
                 data = f.read_bytes()
-                if name.startswith("scripts/headset/"):
+                if name.startswith(self.game.headset + "/"):
                     data = data.replace(b"\r\n", b"\n")  # Windows line endings break shell scripts
                     add(f.name, data)
                 add("source/" + name, data)
@@ -115,7 +154,7 @@ class Builder:
         data = out.getvalue()
         sha = hashlib.sha256(data).hexdigest()
         # Starting the server again must not make the same build look like a new one
-        saved = self.root / "build/HyperViper-Menu.json"
+        saved = self.root / f"build/{self.game.zip}.json"
         try:
             old = json.loads(saved.read_text())
         except (OSError, ValueError):
@@ -123,7 +162,7 @@ class Builder:
         built = old["built"] if old.get("sha256") == sha else int(time.time())
         info = {"version": source[:7], "built": built, "size": len(data), "sha256": sha}
         saved.write_text(json.dumps(info))
-        (self.root / "build/HyperViper-Menu.zip").write_bytes(data)
+        (self.root / f"build/{self.game.zip}.zip").write_bytes(data)
         # version, build time, size and hash of the zip. This line is what gets signed.
         self.zip, self.manifest = data, f"{info['version']} {built} {len(data)} {sha}"
         self.signature = base64.b64encode(
@@ -148,18 +187,21 @@ def local_address():
             return "127.0.0.1"
 
 
-def start(builder, log=print, http_port=HTTP_PORT, find_port=FIND_PORT):
+def start(builders, log=print, http_port=HTTP_PORT, find_port=FIND_PORT):
+    answers = {b.game.path + "/update": b for b in builders}
+    zips = {b.game.path + "/menu.zip": b for b in builders}
+
     class Handler(http.server.BaseHTTPRequestHandler):
         timeout = 20
 
         def do_GET(self):
             if not ipaddress.ip_address(self.client_address[0]).is_private:
                 return self.send_error(403)  # home network only
-            if self.path == "/update":
-                body, kind = builder.answer().encode(), "text/plain; charset=utf-8"
-            elif self.path == "/menu.zip" and builder.zip:
-                body, kind = builder.zip, "application/zip"
-                log(f"Sending the menu to {self.client_address[0]}")
+            if self.path in answers:
+                body, kind = answers[self.path].answer().encode(), "text/plain; charset=utf-8"
+            elif self.path in zips and zips[self.path].zip:
+                body, kind = zips[self.path].zip, "application/zip"
+                log(f"{zips[self.path].game.title}: sending the menu to {self.client_address[0]}")
             else:
                 return self.send_error(404)
             self.send_response(200)
@@ -193,7 +235,7 @@ def start(builder, log=print, http_port=HTTP_PORT, find_port=FIND_PORT):
             except OSError:
                 return
 
-    def watch():
+    def watch(builder):
         while True:
             try:
                 builder.refresh()
@@ -201,6 +243,8 @@ def start(builder, log=print, http_port=HTTP_PORT, find_port=FIND_PORT):
                 pass  # a file was being saved; try again next time
             time.sleep(2)
 
-    for job in (server.serve_forever, answer_searches, watch):
+    for job in (server.serve_forever, answer_searches):
         threading.Thread(target=job, daemon=True).start()
+    for b in builders:
+        threading.Thread(target=watch, args=(b,), daemon=True).start()
     return server, find
