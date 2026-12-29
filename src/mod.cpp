@@ -25,7 +25,12 @@ namespace {
 using game::Object, game::Shape;
 
 menu::Navigator nav;
-menu::Finger finger;
+menu::Finger fingers[2];  // right, left
+bool searching = false;   // the menu floats and the keyboard is out
+std::string query;
+int foundPage = 0;
+menu::Spot spot;          // where your head was when they were put there
+double quietUntil = 0;    // buttons that just appeared around your hand don't count as pressed
 Lobby lobby = Lobby::Unknown;
 float fps = 72;
 
@@ -42,21 +47,57 @@ std::vector<Mod*> enabledMods() {
                 if (m.enabled) list.push_back(&m);
     return list;
 }
+std::vector<Mod*> foundMods();
 std::vector<Mod*> openMods() {
+    if (searching) return foundMods();
     if (nav.category == kEnabledTab) return enabledMods();
     std::vector<Mod*> list;
     for (auto& m : openCategory().mods) list.push_back(&m);
     return list;
 }
+std::string plain(std::string const& name) {  // only letters and digits, so "wallwalk" finds "Wall Walk [Grips]"
+    std::string out;
+    for (char ch : name)
+        if (auto c = static_cast<unsigned char>(ch); std::isalnum(c)) out += static_cast<char>(std::tolower(c));
+    return out;
+}
+// Names that start with what you typed, then the other matches, both from A to Z.
+std::vector<Mod*> foundMods() {
+    struct Match { bool later; std::string name; Mod* mod; };
+    std::vector<Match> matches;
+    std::string want = plain(query);
+    for (auto& c : categories())
+        for (auto& m : c.mods) {
+            std::string name = plain(m.name);
+            if (size_t at = name.find(want); at != name.npos) matches.push_back({at > 0, name, &m});
+        }
+    std::stable_sort(matches.begin(), matches.end(), [](Match const& a, Match const& b) {
+        return a.later != b.later ? b.later : a.name < b.name;
+    });
+    std::vector<Mod*> list;
+    for (auto& m : matches) list.push_back(m.mod);
+    return list;
+}
+// The search box takes the first row.
+int firstRow() { return searching ? 1 : 0; }
+int rowsShown() { return menu::kRows - firstRow(); }
+int& openPage() { return searching ? foundPage : nav.page; }
+int itemAt(int row) { return openPage() * rowsShown() + row - firstRow(); }
+bool onMain() { return !searching && nav.category < 0; }
 std::string mainRow(int item) {
     if (item == kEnabledTab) return "Enabled (" + std::to_string(enabledMods().size()) + ")";
     return categories()[static_cast<size_t>(item - 1)].name;
 }
 int itemCount() {
-    return static_cast<int>(nav.category < 0 ? categories().size() + 1 : openMods().size());
+    return static_cast<int>(onMain() ? categories().size() + 1 : openMods().size());
 }
-bool unlocked() {
-    return modsAllowed(lobby) || (nav.category > kEnabledTab && openCategory().alwaysAllowed);
+bool unlocked(Mod const& mod) {
+    if (modsAllowed(lobby)) return true;
+    for (auto& c : categories())
+        if (c.alwaysAllowed)
+            for (auto& m : c.mods)
+                if (&m == &mod) return true;
+    return false;
 }
 
 // Applies the text settings. Anything in <angle brackets> is formatting and stays as it is.
@@ -129,6 +170,97 @@ private:
     Vec3 at_;
 };
 
+// The panel fades back and forth, about every 3 seconds, and the fade flows down it. 0 = top, 1 = bottom.
+Color panelColor(double now, float level) {
+    auto const& theme = menu::kThemes[static_cast<size_t>(menuSettings.theme)];
+    if (menuSettings.rainbow) return rainbow(static_cast<float>(now) * 0.15f - level * 0.3f);
+    return lerp(theme.panelA, theme.panelB, 0.5f + 0.5f * static_cast<float>(std::sin(now * 2 - level * 1.6)));
+}
+Color edgeColor() {  // always a soft edge; the Outline setting makes it bright
+    auto const& theme = menu::kThemes[static_cast<size_t>(menuSettings.theme)];
+    return menuSettings.outline ? theme.on : lerp(theme.on, {0, 0, 0, 1}, 0.6f);
+}
+float growth(double now, double opened) {  // things grow quickly into place when they open
+    float left = 1 - std::min(1.0f, static_cast<float>(now - opened) / 0.15f);
+    return 1 - 0.3f * left * left * left;
+}
+bool same(Pose a, Pose b) { return length(a.pos - b.pos) == 0 && a.rot.x == b.rot.x && a.rot.y == b.rot.y && a.rot.z == b.rot.z && a.rot.w == b.rot.w; }
+
+class Keyboard {
+public:
+    bool open() const { return panel_.alive(); }
+
+    void build(double now) {
+        close();
+        panel_.build(menu::kKeyPanel, 0.03f, 6);
+        menu::Box edge = menu::kKeyPanel;
+        edge.pos.x -= 0.0015f;
+        edge.size = edge.size + Vec3{0, 0.012f, 0.012f};
+        outline_.build(edge, 0.036f);
+        for (size_t i = 0; i < keys_.size(); i++) {
+            auto key = menu::kKeys[i];
+            keys_[i].box.build(menu::box(key), 1);
+            keys_[i].text = Object::text(menu::label(key).size, {});
+            keys_[i].text.setText(name(key.id));
+            keys_[i].pressed = -1;
+        }
+        opened_ = now;
+        scale_ = -1;
+        dirty = true;
+    }
+    void close() {
+        panel_.destroy();
+        outline_.destroy();
+        for (auto& k : keys_) { k.box.destroy(); k.text.destroy(); }
+    }
+    void flash(int key, double now) { keys_[static_cast<size_t>(key)].pressed = now; }
+
+    void draw(Pose at, float size, double now) {
+        auto const& theme = menu::kThemes[static_cast<size_t>(menuSettings.theme)];
+        float scale = size * growth(now, opened_);
+        bool resize = scale != scale_, move = resize || !same(at, at_);
+        scale_ = scale;
+        at_ = at;
+        panel_.setColors([&](float level) { return panelColor(now, 1 + level * 0.6f); });
+        if (dirty) outline_.setColor(edgeColor());
+        if (move) { panel_.place(at, scale, resize); outline_.place(at, scale, resize); }
+        for (size_t i = 0; i < keys_.size(); i++) {
+            auto& k = keys_[i];
+            if (dirty) { k.box.setColor(theme.off); k.text.setColor(theme.text); }
+            float t = 1;
+            bool pressed = k.pressed >= 0;
+            if (pressed) {
+                t = std::min(1.0f, static_cast<float>(now - k.pressed) / 0.2f);
+                k.box.setColor(lerp(theme.on, theme.off, t));
+                if (t >= 1) k.pressed = -1;
+            }
+            if (!move && !pressed) continue;
+            float in = 0.003f * (1 - t);
+            k.box.place(at, scale, resize, in);
+            if (resize) k.text.setSize(Vec3{1, 1, 1} * scale);
+            k.text.setPose(at * Pose{(menu::label(menu::kKeys[i]).pos - Vec3{in, 0, 0}) * scale, menu::kTextRot});
+        }
+        dirty = false;
+    }
+
+    bool dirty = true;
+
+private:
+    struct KeyView { Rounded box; Object text; double pressed = -1; };
+    static std::string name(char id) {
+        if (id == menu::kErase) return "Del";
+        if (id == menu::kEnter) return "Enter";
+        if (id == menu::kClear) return "Clear";
+        if (id == menu::kClose) return "Close";
+        return id == ' ' ? "Space" : std::string(1, id);
+    }
+    Rounded panel_, outline_;
+    std::array<KeyView, menu::kKeys.size()> keys_;
+    Pose at_;
+    float scale_ = -1;
+    double opened_ = 0;
+} keyboard;
+
 class MenuView {
 public:
     bool open() const { return panel_.alive(); }
@@ -138,7 +270,12 @@ public:
         panel_.build(menu::kPanel, menu::kPanelRadius, 18);
         outline_.build(menu::kOutline, menu::kPanelRadius + 0.006f);
         line_.build(menu::kLine, 1);
-        pointer_ = Object::shape(Shape::Ball, {0.01f, 0.01f, 0.01f}, {}, false);
+        for (auto& p : pointers_) p = Object::shape(Shape::Ball, {0.01f, 0.01f, 0.01f}, {}, false);
+        // A magnifying glass
+        Vec3 at = menu::box(menu::kSearch).pos + Vec3{0.0045f, 0.0018f, 0.0018f};
+        lens_.build({at, {0.002f, 0.014f, 0.014f}}, 1);
+        glass_.build({at + Vec3{0.0005f, 0, 0}, {0.002f, 0.0095f, 0.0095f}}, 1);
+        handle_ = Object::shape(Shape::Cube, kHandle, {}, false);
         title_ = Object::text(menu::kTitle.size, {});
         status_ = Object::text(menu::kStatus.size, {});
         footer_ = Object::text(menu::kFooter.size, {});
@@ -153,17 +290,26 @@ public:
     }
 
     void close() {
-        for (auto* o : {&title_, &status_, &footer_, &pointer_}) o->destroy();
-        for (auto* o : {&panel_, &outline_, &line_}) o->destroy();
+        for (auto* o : {&title_, &status_, &footer_, &handle_, &pointers_[0], &pointers_[1]}) o->destroy();
+        for (auto* o : {&panel_, &outline_, &line_, &lens_, &glass_}) o->destroy();
         for (auto& d : dots_) d.destroy();
         for (auto& r : rows_) { r.box.destroy(); r.text.destroy(); }
     }
 
     void flash(int button, double now) { flashed_ = button; flashedAt_ = now; }
 
-    void draw(Pose hand, Vec3 fingertip, double now) {
+    void grow() { opened_ = -1; }  // plays the opening again
+
+    // `second` is only there while searching, when both hands can press
+    void draw(Pose hand, Vec3 fingertip, Vec3 const* second, double now) {
         auto const& theme = menu::kThemes[idx(menuSettings.theme)];
+        bool changed = dirty;
         if (dirty) refresh(theme);
+        bool blink = std::fmod(now, 1.0) < 0.5;
+        if (searching && (changed || blink != blink_)) {
+            rows_[0].text.setText(query.empty() ? (blink ? "Search|" : "Search ") : query + (blink ? "|" : " "));
+            blink_ = blink;
+        }
         dirty = false;
         if (now - statusAt_ > 0.5) {
             statusAt_ = now;
@@ -172,11 +318,7 @@ public:
             status_.setText(styled(s));
         }
 
-        // Fades back and forth, about every 3 seconds, and flows down the panel
-        panel_.setColors([&](float level) {
-            if (menuSettings.rainbow) return rainbow(static_cast<float>(now) * 0.15f - level * 0.3f);
-            return lerp(theme.panelA, theme.panelB, 0.5f + 0.5f * static_cast<float>(std::sin(now * 2 - level * 1.6)));
-        });
+        panel_.setColors([&](float level) { return panelColor(now, level); });
         if (menuSettings.rainbowText) {
             Color ink = rainbow(static_cast<float>(now) * 0.25f);
             for (auto* t : {&title_, &status_, &footer_}) t->setColor(ink);
@@ -192,11 +334,14 @@ public:
             if (t >= 1) flashed_ = -1;
         }
 
-        // Grows quickly into place when it opens
         if (opened_ < 0) opened_ = now;
-        float left = 1 - std::min(1.0f, static_cast<float>(now - opened_) / 0.15f);
-        float scale = menu::kScales[idx(menuSettings.size)] * (1 - 0.3f * left * left * left);
+        float scale = menu::kScales[idx(menuSettings.size)] * growth(now, opened_);
         bool resize = scale != scale_;
+        pointers_[0].setPose({fingertip, {}});
+        if (second) pointers_[1].setPose({*second, {}});
+        // While it floats, nothing has to be moved
+        if (!resize && !changed && pressed < 0 && same(hand, at_)) return;
+        at_ = hand;
         scale_ = scale;
         auto place = [&](Object& o, Vec3 at, Vec3 size, Quat rot) {
             if (resize) o.setSize(size * scale);
@@ -206,18 +351,21 @@ public:
             place(o, l.pos - Vec3{in, 0, 0}, {1, 1, 1}, menu::kTextRot);
         };
         for (auto* o : {&panel_, &outline_, &line_}) o->place(hand, scale, resize);
+        float icon = pressed == menu::kSearch ? sink : 0;
+        for (auto* o : {&lens_, &glass_}) o->place(hand, scale, resize, icon);
+        place(handle_, menu::box(menu::kSearch).pos + Vec3{0.0045f - icon, -0.0051f, -0.0051f}, kHandle,
+              {-0.38268343f, 0, 0, 0.92387953f});
         placeText(title_, menu::kTitle);
         placeText(status_, menu::kStatus);
         placeText(footer_, menu::kFooter);
         for (int i = 0; i < menu::kButtonCount; i++) {
             auto& r = rows_[idx(i)];
-            if (!r.shown) continue;
+            if (!r.shown && !resize) continue;  // hidden ones need the new size too, for when they show
             float in = i == pressed ? sink : 0;
             r.box.place(hand, scale, resize, in);
             placeText(r.text, menu::label(i), in);
             if (i < menu::kRows) dots_[idx(i)].place(hand, scale, resize, in);
         }
-        pointer_.setPose({fingertip, {}});
     }
 
     bool dirty = true;
@@ -228,25 +376,29 @@ private:
 
     void refresh(menu::Theme const& theme) {
         for (auto* t : {&title_, &status_, &footer_}) t->setColor(theme.text);
-        bool main = nav.category < 0;
+        bool main = onMain();
         auto mods = main ? std::vector<Mod*>{} : openMods();
-        int count = itemCount(), pages = menu::Navigator::pages(count);
-        std::string page = std::to_string(nav.page + 1), title;
+        int count = itemCount(), pages = menu::Navigator::pages(count, rowsShown());
+        std::string page = std::to_string(openPage() + 1), title;
         if (!menuSettings.hideTitle)
-            title = main ? "HyperViper Menu" : nav.category == kEnabledTab ? "Enabled" : openCategory().name;
+            title = searching ? "Search" : main ? "HyperViper Menu" : nav.category == kEnabledTab ? "Enabled" : openCategory().name;
         if (!menuSettings.hidePages) title += (title.empty() ? "" : " ") + ("<color=white>[" + page + "]</color>");
         title_.setText(styled(title));
         footer_.setText(menuSettings.hidePages ? "" : styled("Page " + page + " of " + std::to_string(pages)));
-        // Always a soft edge; the Outline setting makes it bright
-        outline_.setColor(menuSettings.outline ? theme.on : lerp(theme.on, {0, 0, 0, 1}, 0.6f));
+        outline_.setColor(edgeColor());
         line_.setColor(lerp(theme.on, theme.text, 0.6f));
         for (auto& d : dots_) d.setVisible(false);
-        pointer_.setVisible(!menuSettings.hidePointer);
-        for (int i = 0; i < menu::kRows; i++) {
-            int item = nav.item(i);
+        pointers_[0].setVisible(!menuSettings.hidePointer);
+        pointers_[1].setVisible(searching && !menuSettings.hidePointer);
+        lens_.setColor(theme.text);
+        handle_.setColor(theme.text);
+        glass_.setColor(searching ? theme.on : theme.off);
+        if (searching) set(0, true, "", lerp(theme.off, {0, 0, 0, 1}, 0.55f), theme.text);
+        for (int i = firstRow(); i < menu::kRows; i++) {
+            int item = itemAt(i);
             if (item >= count) {
-                bool empty = nav.category == kEnabledTab && count == 0 && i == 0;
-                set(i, empty, "Nothing is on yet", theme.off, theme.text);
+                bool empty = (searching || nav.category == kEnabledTab) && count == 0 && i == firstRow();
+                set(i, empty, searching ? "No results found" : "Nothing is on yet", theme.off, theme.text);
                 continue;
             }
             if (main) { set(i, true, mainRow(item), theme.off, theme.text); continue; }
@@ -256,7 +408,7 @@ private:
             bool missing = !game::has(mod.need);
             std::string check = menuSettings.checkboxes && mod.kind == Mod::Toggle ? (mod.enabled ? "[x] " : "[  ] ") : "";
             set(i, true, check + mod.label() + (missing ? " (not in this version)" : ""),
-                missing || !unlocked() ? lerp(box, grey, 0.7f) : box, theme.text);
+                missing || !unlocked(mod) ? lerp(box, grey, 0.7f) : box, theme.text);
             dots_[idx(i)].setVisible(mod.kind == Mod::Toggle);
             dots_[idx(i)].setColor(mod.enabled ? theme.text : lerp(theme.off, {0, 0, 0, 1}, 0.55f));
         }
@@ -264,6 +416,7 @@ private:
         set(menu::kNext, true, ">", theme.off, theme.text);
         set(menu::kLeave, game::has(game::Need::Leave) && !menuSettings.hideLeave, "Disconnect", theme.off, theme.text);
         set(menu::kBack, !main, "Return", theme.off, theme.text);
+        set(menu::kSearch, true, "", searching ? theme.on : theme.off, theme.text);
         statusAt_ = -1;
     }
 
@@ -280,55 +433,117 @@ private:
         r.text.setText(arrow ? text : styled(text));
     }
 
-    Rounded panel_, outline_, line_;
+    static constexpr Vec3 kHandle{0.002f, 0.0026f, 0.0085f};
+    Rounded panel_, outline_, line_, lens_, glass_;
     std::array<Rounded, menu::kRows> dots_;
-    Object title_, status_, footer_, pointer_;
+    Object title_, status_, footer_, handle_, pointers_[2];
+    Pose at_;
+    bool blink_ = false;
     std::array<Row, menu::kButtonCount> rows_;
     int flashed_ = -1;
     double flashedAt_ = 0, statusAt_ = -1, opened_ = -1;
     float scale_ = -1;
 } view;
 
-void onButton(int button, Frame& f) {
-    if (button == menu::kPrevious) nav.turn(-1, itemCount());
-    else if (button == menu::kNext) nav.turn(1, itemCount());
+void feedback(bool left) {
+    constexpr float kVolumes[]{0, 0.25f, 0.6f, 1};
+    if (menuSettings.volume) game::playClick(menuSettings.sound, kVolumes[menuSettings.volume]);
+    if (menuSettings.haptics) game::vibrate(left, menuSettings.haptics == 2 ? 0.8f : 0.35f, 0.04f);
+}
+void putInFront(Frame const& f) { spot = {f.head.pos, yawOf(f.head.rot)}; }
+void search(bool on, Frame const& f) {
+    searching = on;
+    query.clear();
+    foundPage = 0;
+    quietUntil = f.time + 0.3;
+    if (on) putInFront(f);
+    else keyboard.close();
+    view.grow();
+}
+
+// Every mod is switched from here, so none can be while the lobby doesn't allow it.
+bool pressMod(Mod& mod, Frame& f) {
+    if (!unlocked(mod)) return false;
+    press(mod, f);
+    return true;
+}
+
+void onKey(int key, bool left, Frame& f) {
+    char id = menu::kKeys[static_cast<size_t>(key)].id;
+    keyboard.flash(key, f.time);
+    if (id == menu::kEnter) {
+        auto found = foundMods();
+        if (found.empty() || !pressMod(*found[0], f)) return;
+    } else if (id == menu::kClose) search(false, f);
+    else if (id == menu::kClear) query.clear();
+    else if (id == menu::kErase) { if (!query.empty()) query.pop_back(); }
+    else if (query.size() < menu::kMaxQuery) query += static_cast<char>(std::tolower(static_cast<unsigned char>(id)));
+    if (id != menu::kEnter) foundPage = 0;
+    feedback(left);
+    view.dirty = keyboard.dirty = true;
+}
+
+void onButton(int button, bool left, Frame& f) {
+    if (button == menu::kPrevious || button == menu::kNext) {
+        int by = button == menu::kNext ? 1 : -1, pages = menu::Navigator::pages(itemCount(), rowsShown());
+        openPage() = (openPage() + by + pages) % pages;
+    } else if (button == menu::kSearch) search(!searching, f);
+    else if (button == menu::kBack && searching) search(false, f);
     else if (button == menu::kLeave) { if (!game::has(game::Need::Leave) || menuSettings.hideLeave) return; game::leaveLobby(); }
     else if (button == menu::kBack) { if (nav.category < 0) return; nav.back(); }
     else {
-        int item = nav.item(button);
-        if (item >= itemCount()) return;
-        if (nav.category < 0) {
+        int item = itemAt(button);
+        if (item < 0 || button < firstRow() || item >= itemCount()) return;
+        if (onMain()) {
             nav.open(item);
         } else {
-            if (!unlocked()) return;
-            press(*openMods()[static_cast<size_t>(item)], f);
+            if (!pressMod(*openMods()[static_cast<size_t>(item)], f)) return;
             // Switching one off in the Enabled tab takes it out of the list, which can empty the last page
-            nav.page = std::min(nav.page, menu::Navigator::pages(itemCount()) - 1);
+            openPage() = std::min(openPage(), menu::Navigator::pages(itemCount(), rowsShown()) - 1);
         }
     }
-    constexpr float kVolumes[]{0, 0.25f, 0.6f, 1};
-    if (menuSettings.volume) game::playClick(menuSettings.sound, kVolumes[menuSettings.volume]);
-    if (menuSettings.haptics) game::vibrate(menuSettings.rightHand, menuSettings.haptics == 2 ? 0.8f : 0.35f, 0.04f);
+    feedback(left);
     view.flash(button, f.time);
-    view.dirty = true;
+    view.dirty = keyboard.dirty = true;
 }
 
 void updateMenu(Frame& f) {
     bool onRight = menuSettings.rightHand;
-    menuOpen = onRight ? f.in.b : f.in.y;
+    auto button = onRight ? &game::Input::b : &game::Input::y;
+    if (searching) {  // stays open by itself; the menu button brings it back in front of you
+        if (f.pressed(button) || length(f.head.pos - spot.head) > menu::kFollow) putInFront(f);
+    }
+    menuOpen = searching || f.in.*button;
     if (!menuOpen) {
-        finger.press(-1, f.time);
+        for (auto& finger : fingers) finger.press(-1, f.time);
         if (view.open()) view.close();
         return;
     }
     if (!view.open()) view.build();
-    Pose hand = onRight ? f.right : f.left, other = onRight ? f.left : f.right;
-    // The palms face opposite ways, so the right hand's menu is turned round
-    if (onRight != menuSettings.flip) hand.rot = hand.rot * Quat{0, 0, 1, 0};
-    Vec3 fingertip = other.pos + rotate(other.rot, menu::kFingertip);
-    int button = menu::touchedButton(hand, menu::kScales[static_cast<size_t>(menuSettings.size)], fingertip);
-    if (finger.press(button, f.time)) onButton(button, f);
-    view.draw(hand, fingertip, f.time);
+    auto tip = [&f](bool left) { Pose h = left ? f.left : f.right; return h.pos + rotate(h.rot, menu::kFingertip); };
+    auto size = [] { return menu::kScales[static_cast<size_t>(menuSettings.size)]; };
+    auto place = [&f] {
+        if (searching) return menu::floatingMenu(spot);
+        Pose hand = menuSettings.rightHand ? f.right : f.left;
+        // The palms face opposite ways, so the right hand's menu is turned round
+        if (menuSettings.rightHand != menuSettings.flip) hand.rot = hand.rot * Quat{0, 0, 1, 0};
+        return hand;
+    };
+    for (bool left : {false, true}) {
+        if (!searching && left != onRight) continue;  // the hand holding the menu can't press it
+        int touched = menu::touchedButton(place(), size(), tip(left)), key = -1;
+        if (searching && touched < 0) key = menu::touchedKey(menu::floatingKeys(spot, size()), size(), tip(left));
+        bool pressed = fingers[left].press(touched >= 0 ? touched : key, f.time);
+        if (!pressed || f.time < quietUntil) continue;
+        if (touched >= 0) onButton(touched, left, f);
+        else onKey(key, left, f);
+    }
+    if (searching) {
+        if (!keyboard.open()) keyboard.build(f.time);
+        keyboard.draw(menu::floatingKeys(spot, size()), size(), f.time);
+    }
+    Vec3 second = tip(!onRight);
+    view.draw(place(), tip(onRight), searching ? &second : nullptr, f.time);
 }
 
 }  // namespace

@@ -14,7 +14,7 @@ struct Box { Vec3 pos, size; };
 struct Label { Vec3 pos; Vec2 size; };
 
 inline constexpr int kRows = 8;
-enum Button { kFirstRow = 0, kPrevious = kRows, kNext, kLeave, kBack, kButtonCount };
+enum Button { kFirstRow = 0, kPrevious = kRows, kNext, kLeave, kBack, kSearch, kButtonCount };
 
 inline constexpr Box kPanel{{0.05f, 0, 0}, {0.01f, 0.30f, 0.3825f}};
 inline constexpr Label kTitle{{0.06f, 0, 0.1675f}, {0.27f, 0.034f}};
@@ -25,6 +25,7 @@ inline constexpr Box box(int b) {
     if (b == kPrevious) return {{0.056f, 0.195f, 0}, {0.009f, 0.06f, 0.344f}};
     if (b == kNext) return {{0.056f, -0.195f, 0}, {0.009f, 0.06f, 0.344f}};
     if (b == kLeave) return {{0.056f, 0, 0.2218f}, {0.009f, 0.27f, 0.0306f}};
+    if (b == kSearch) return {{0.056f, -0.195f, -0.2218f}, {0.009f, 0.0306f, 0.0306f}};
     if (b == kBack) return {{0.056f, 0, -0.2218f}, {0.009f, 0.27f, 0.0306f}};
     return {{0.056f, 0, 0.1071f - 0.03825f * static_cast<float>(b)}, {0.009f, 0.27f, 0.0306f}};
 }
@@ -48,15 +49,59 @@ inline constexpr float kTouchDepth = 0.015f;
 inline constexpr double kCooldown = 0.2;
 inline constexpr std::array<float, 3> kScales{0.8f, 1.0f, 1.3f};
 
+// ---- Search: the menu floats in front of you, above a keyboard ----
+struct Key { char id; float y, z, width; };  // a letter, a digit, a space or one of these:
+inline constexpr char kErase = '\b', kEnter = '\n', kClear = '\x7f', kClose = '\x1b';
+inline constexpr float kKeyHeight = 0.033f, kKeyStep = 0.037f;
+inline constexpr Box kKeyPanel{{0.05f, 0, 0}, {0.01f, 0.4f, 0.208f}};
+inline constexpr std::array<Key, 41> kKeys = [] {
+    std::array<Key, 41> keys{};
+    size_t n = 0;
+    float z = 2 * kKeyStep;
+    for (char const* row : {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"}) {
+        int count = 0;
+        while (row[count]) count++;
+        for (int i = 0; i < count; i++)
+            keys[n++] = {row[i], (static_cast<float>(count - 1) / 2 - static_cast<float>(i)) * kKeyStep, z, kKeyHeight};
+        z -= kKeyStep;
+    }
+    keys[n++] = {kClear, 0.1575f, -kKeyStep, 0.052f};
+    keys[n++] = {kErase, -0.1575f, -kKeyStep, 0.052f};
+    keys[n++] = {kClose, 0.1435f, -2 * kKeyStep, 0.08f};
+    keys[n++] = {' ', 0, -2 * kKeyStep, 0.195f};
+    keys[n++] = {kEnter, -0.1435f, -2 * kKeyStep, 0.08f};
+    return keys;
+}();
+inline constexpr Box box(Key k) { return {{0.056f, k.y, k.z}, {0.009f, k.width, kKeyHeight}}; }
+inline constexpr Label label(Key k) { return {{0.064f, k.y, k.z}, {k.width * 0.72f, 0.021f}}; }
+inline constexpr size_t kMaxQuery = 24;
+
+// Where the two float, worked out from where your head was: the menu upright, the keyboard below it and tilted up.
+struct Spot { Vec3 head; float yaw = 0; };
+inline constexpr float kFollow = 0.8f;  // they come along when you get this far away
+inline Pose floating(Spot s, float ahead, float down, float tilt) {
+    constexpr Quat kFacing{-0.5f, 0.5f, 0.5f, 0.5f};  // turns menu space so that it faces you
+    Quat turn = yaw(s.yaw);
+    return {s.head + rotate(turn, {0, -down, ahead}), turn * euler(tilt, 0, 0) * kFacing};
+}
+inline Pose floatingMenu(Spot s) { return floating(s, 0.55f, 0.04f, 0); }
+inline Pose floatingKeys(Spot s, float scale) { return floating(s, 0.46f, 0.04f + 0.375f * scale, 40); }
+
 // Which button the fingertip is touching, or -1.
+inline bool inside(Box b, Vec3 p) {
+    Vec3 d = p - b.pos;
+    return std::fabs(d.x) <= kTouchDepth && std::fabs(d.y) <= b.size.y / 2 && std::fabs(d.z) <= b.size.z / 2;
+}
 inline int touchedButton(Pose menu, float scale, Vec3 fingertip) {
     Vec3 p = rotate(inverse(menu.rot), fingertip - menu.pos) * (1 / scale);
-    for (int i = 0; i < kButtonCount; i++) {
-        Box b = box(i);
-        Vec3 d = p - b.pos;
-        if (std::fabs(d.x) <= kTouchDepth && std::fabs(d.y) <= b.size.y / 2 && std::fabs(d.z) <= b.size.z / 2)
-            return i;
-    }
+    for (int i = 0; i < kButtonCount; i++)
+        if (inside(box(i), p)) return i;
+    return -1;
+}
+inline int touchedKey(Pose keys, float scale, Vec3 fingertip) {
+    Vec3 p = rotate(inverse(keys.rot), fingertip - keys.pos) * (1 / scale);
+    for (size_t i = 0; i < kKeys.size(); i++)
+        if (inside(box(kKeys[i]), p)) return static_cast<int>(i);
     return -1;
 }
 
@@ -95,9 +140,9 @@ inline constexpr std::array<Theme, 9> kThemes{{
 struct Navigator {
     int category = -1, page = 0;
 
-    static int pages(int items) { return std::max(1, (items + kRows - 1) / kRows); }
+    static int pages(int items, int rows = kRows) { return std::max(1, (items + rows - 1) / rows); }
     int item(int row) const { return page * kRows + row; }
-    void turn(int by, int items) { page = (page + by + pages(items)) % pages(items); }
+    void turn(int by, int items, int rows = kRows) { page = (page + by + pages(items, rows)) % pages(items, rows); }
     void open(int c) { mainPage_ = page; category = c; page = 0; }
     void back() { if (category >= 0) { category = -1; page = mainPage_; } }
 

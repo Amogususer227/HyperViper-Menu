@@ -940,6 +940,208 @@ static void testLook() {
     clean();
 }
 
+// ---- Search ----
+static menu::Spot searchSpot;
+static void poke(bool left, Vec3 at) {
+    Pose& h = left ? sim::left : sim::right;
+    h = {{left ? -5.0f : 5.0f, 5, 5}, {}};
+    frames(16);
+    h.pos = at - menu::kFingertip;
+    frames(2);
+    h.pos = {left ? -5.0f : 5.0f, 5, 5};
+    frames(1);
+}
+static float searchSize() { return menu::kScales[size_t(menuSettings.size)]; }
+static void key(char id, bool left = false) {
+    for (auto k : menu::kKeys)
+        if (k.id == id) return poke(left, (menu::floatingKeys(searchSpot, searchSize()) * Pose{menu::box(k).pos * searchSize(), {}}).pos);
+    CHECK(!"no such key");
+}
+static void type(char const* text) { for (bool left = false; *text; text++, left = !left) key(char(std::toupper(*text)), left); }  // both hands
+static void pressFloating(int button, bool left = false) {
+    poke(left, (menu::floatingMenu(searchSpot) * Pose{menu::box(button).pos * searchSize(), {}}).pos);
+}
+static std::string floatingRow(int button) {
+    Pose at = menu::floatingMenu(searchSpot);
+    for (auto* o : live) {
+        if (!o->isText || !o->visible) continue;
+        Vec3 off = rotate(inverse(at.rot), o->pose.pos - at.pos) - menu::label(button).pos * searchSize();
+        if (std::fabs(off.y) < 1e-4f && std::fabs(off.z) < 1e-4f && std::fabs(off.x) < 0.004f) return o->text;
+    }
+    return "";
+}
+static void dumpSearch(char const* file) {
+    std::ofstream out(file);
+    Pose menuAt = menu::floatingMenu(searchSpot), keysAt = menu::floatingKeys(searchSpot, 1);
+    for (auto* o : live) {
+        if (!o->visible || o->text.find('\n') != o->text.npos) continue;
+        for (bool keys : {false, true}) {
+            Pose at = keys ? keysAt : menuAt;
+            Vec3 p = rotate(inverse(at.rot), o->pose.pos - at.pos);
+            if (p.x < 0.04f || p.x > 0.07f || std::fabs(p.y) > 0.26f || std::fabs(p.z) > (keys ? 0.11f : 0.25f)) continue;
+            Vec3 face = rotate(inverse(at.rot) * o->pose.rot, {0, 0, 1});  // it belongs to the one it is lined up with
+            if (std::min({std::fabs(face.x), std::fabs(face.y), std::fabs(face.z)}) > 0.01f || std::max({std::fabs(face.x), std::fabs(face.y), std::fabs(face.z)}) < 0.7f) continue;
+            if (std::max({std::fabs(face.x), std::fabs(face.y), std::fabs(face.z)}) < 0.99f && std::fabs(face.x) > 0.01f) continue;
+            Vec3 s = o->size;
+            if (o->shape == game::Shape::Column) s = {s.y * 2, s.x, s.z};
+            out << (o->isText ? "text" : o->shape == game::Shape::Cube ? "cube" : "round") << '\t' << p.x << '\t' << p.y << '\t'
+                << p.z - (keys ? 0.37f : 0) << '\t' << s.x << '\t' << s.y << '\t' << s.z << '\t' << o->color.r << '\t'
+                << o->color.g << '\t' << o->color.b << '\t' << o->text << '\n';
+            break;
+        }
+    }
+}
+static void testSearch() {
+    clean();
+    menuSettings = {};
+    Pose leftBefore = sim::left, rightBefore = sim::right, headBefore = sim::head;
+    // Keys are apart, on the panel, and there is one for every letter and digit
+    std::set<char> ids;
+    for (size_t a = 0; a < menu::kKeys.size(); a++) {
+        auto p = menu::kKeys[a];
+        ids.insert(p.id);
+        CHECK(std::fabs(p.y) + p.width / 2 < menu::kKeyPanel.size.y / 2 && std::fabs(p.z) + menu::kKeyHeight / 2 < menu::kKeyPanel.size.z / 2);
+        for (size_t b = 0; b < a; b++) {
+            auto q = menu::kKeys[b];
+            CHECK(std::fabs(p.y - q.y) > (p.width + q.width) / 2 || std::fabs(p.z - q.z) > menu::kKeyHeight);
+        }
+    }
+    CHECK(ids.size() == 41);
+    // Both face you, the right way up, whichever way you look, and don't touch each other
+    for (float turn : {0.0f, 1.0f, 3.0f, -2.0f})
+        for (float size : menu::kScales) {
+            menu::Spot s{{1, 2, 3}, turn};
+            Pose m = menu::floatingMenu(s), k = menu::floatingKeys(s, size);
+            CHECK(length(rotate(m.rot, {1, 0, 0}) - rotate(yaw(turn), {0, 0, -1})) < 1e-4f);
+            CHECK(length(rotate(m.rot, {0, 1, 0}) - rotate(yaw(turn), {-1, 0, 0})) < 1e-4f);
+            CHECK(length(rotate(m.rot, {0, 0, 1}) - Vec3{0, 1, 0}) < 1e-4f);
+            CHECK(dot(rotate(k.rot, {1, 0, 0}), normalized(s.head - k.pos)) > 0.9f && rotate(k.rot, {0, 0, 1}).y > 0.5f);
+            float menuBottom = (m * Pose{Vec3{0.05f, 0, -0.2371f} * size, {}}).pos.y;
+            float keysTop = (k * Pose{Vec3{0.06f, 0, menu::kKeyPanel.size.z / 2} * size, {}}).pos.y;
+            CHECK(keysTop < menuBottom);
+        }
+
+    sim::head = {{0, 2, 0}, yaw(0.5f)};
+    searchSpot = {sim::head.pos, 0.5f};
+    touch(menu::kSearch);
+    sim::in = {};
+    frames(30);
+    CHECK(menuOpen && !live.empty());  // floats without holding the button
+    CHECK(floatingRow(0).rfind("Search", 0) == 0 && floatingRow(1) != "");
+    type("wallwalk");
+    CHECK(floatingRow(0).rfind("wallwalk", 0) == 0 && floatingRow(1) == "Wall Walk [Grips]" && floatingRow(2).empty());
+    frames(30);
+    dumpSearch("menu-search-one.tsv");
+    key(menu::kEnter);
+    CHECK(named("Wall Walk [Grips]").enabled);
+    key(menu::kEnter, true);
+    CHECK(!named("Wall Walk [Grips]").enabled);
+    key(menu::kErase);
+    CHECK(floatingRow(0).rfind("wallwal", 0) == 0 && floatingRow(0)[7] != 'k');
+    key(menu::kClear);
+    type("FLY");
+    CHECK(floatingRow(1) == "Fly [A]");  // names that start with it come first
+    pressFloating(1, true);              // the hand that held the menu can press it now
+    CHECK(named("Fly [A]").enabled);
+    frames(30);
+    dumpSearch("menu-search.tsv");
+    std::string first = floatingRow(1);
+    pressFloating(menu::kNext);
+    CHECK(floatingRow(1) != first && floatingRow(0).rfind("fly", 0) == 0);
+    pressFloating(menu::kPrevious);
+    CHECK(floatingRow(1) == first);
+    pressFloating(0);  // the box itself does nothing
+    CHECK(floatingRow(1) == first);
+    pressFloating(1);
+    CHECK(!named("Fly [A]").enabled);
+    type("zz");
+    CHECK(floatingRow(1) == "No results found");
+    key(menu::kEnter);
+    pressFloating(1);
+    CHECK(!anyOn());
+    for (int i = 0; i < 30; i++) key('Q');
+    CHECK(floatingRow(0).size() == menu::kMaxQuery + 1);
+
+    // A public lobby locks what you find, but not the menu's own settings
+    key(menu::kClear);
+    type("SPEEDBOOST");
+    CHECK(floatingRow(1) == "Speed Boost");
+    for (LobbyInfo locked : {LobbyInfo{true, false, "forest;DEFAULT;Casual;;"}, LobbyInfo{}}) {
+        sim::lobby = locked;
+        frames(2);
+        key(menu::kEnter);
+        CHECK(!named("Speed Boost").enabled && !anyOn());
+        pressFloating(1);
+        CHECK(!named("Speed Boost").enabled && !anyOn());
+    }
+    key(menu::kClear);
+    type("OUTLINEMENU");
+    key(menu::kEnter);
+    CHECK(menuSettings.outline);
+    key(menu::kEnter);
+    CHECK(!menuSettings.outline);
+    sim::lobby = {true, true, "x"};
+
+    // Works at every size, and comes along when you move away or press the menu button
+    key(menu::kClear);
+    type("MENUSIZE");
+    key(menu::kEnter);
+    CHECK(menuSettings.size == 2 && floatingRow(1) == "Menu Size: Big");
+    key(menu::kEnter);
+    CHECK(menuSettings.size == 0 && floatingRow(1) == "Menu Size: Small");
+    key(menu::kEnter);
+    CHECK(menuSettings.size == 1);
+    sim::head.pos.x = 0.5f;
+    frames(5);
+    CHECK(floatingRow(0) != "");
+    sim::head.pos.x = 3;
+    frames(5);
+    CHECK(floatingRow(0).empty());
+    searchSpot.head = sim::head.pos;
+    CHECK(floatingRow(0) != "");
+    sim::head.rot = yaw(2);
+    sim::in.y = true; frames(2); sim::in = {}; frames(2);
+    searchSpot.yaw = 2;
+    CHECK(floatingRow(0) != "" && floatingRow(1) == "Menu Size: Normal");
+    key(menu::kClose);
+    frames(3);
+    CHECK(live.empty() && !menuOpen);
+
+    // Closing with the search button or Return puts you back on the page you left
+    sim::left = leftBefore; sim::right = rightBefore;
+    touch(3);
+    std::string row = rowText(0);
+    for (int button : {int(menu::kSearch), int(menu::kBack)}) {
+        searchSpot = {sim::head.pos, yawOf(sim::head.rot)};
+        touch(menu::kSearch);
+        frames(30);
+        CHECK(floatingRow(0) != "");
+        sim::in = {};
+        pressFloating(button);
+        frames(2);
+        CHECK(live.empty());
+        sim::left = leftBefore; sim::right = rightBefore;
+        sim::in.y = true;
+        frames(30);
+        CHECK(rowText(0) == row);
+    }
+    // Buttons that were hidden when the menu opened have the right size later
+    touch(menu::kBack);
+    menuSettings.size = 0;
+    sim::in = {}; frames(2); sim::in.y = true; frames(30);
+    touch(1); frames(30);
+    Vec3 back = (sim::left * Pose{menu::box(menu::kBack).pos * 0.8f, {}}).pos;
+    bool right = false;
+    for (auto* o : live)
+        if (!o->isText && o->visible && o->shape == game::Shape::Cube && length(o->pose.pos - back) < 1e-4f)
+            right = std::fabs(o->size.z - menu::box(menu::kBack).size.z * 0.8f) < 1e-5f;
+    CHECK(right);
+    touch(menu::kBack);
+    menuSettings.size = 1;
+    sim::head = headBefore;
+    clean();
+}
+
 static void testExtras() {
     clean();
     // One frame of just this mod: what it makes of a velocity
@@ -1106,6 +1308,7 @@ int main() {
     testSound();
     testExtras();
     testLook();
+    testSearch();
     testEnabledTab();
     testMenuSettings();
     testLateStart();

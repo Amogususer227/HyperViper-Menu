@@ -2,16 +2,20 @@
 import re, sys
 from PIL import Image, ImageDraw, ImageFont
 
-S, W, H = 3000, 1440, 1600  # drawn at twice the size, then shrunk so edges look smooth
+S, W = 3000, 1440  # drawn at twice the size, then shrunk so edges look smooth
 for path in sys.argv[1:]:
     rows = [l.rstrip("\n").split("\t") for l in open(path, encoding="utf8")]
+    rows = [r for r in rows if abs(float(r[2])) < 0.5 and abs(float(r[3])) < 0.6]  # only what is on the menu
+    top = max(0.26, max(float(r[3]) + float(r[6]) / 2 for r in rows if r[0] != "text") + 0.02)
+    low = min(-0.26, min(float(r[3]) - float(r[6]) / 2 for r in rows if r[0] != "text") - 0.02)
+    H = int((top - low) * S)
     img = Image.new("RGB", (W, H), (60, 75, 90))
     d = ImageDraw.Draw(img)
     # Furthest front face first, text last
     for r in sorted(rows, key=lambda r: (r[0] == "text", float(r[1]) + float(r[4]) / 2)):
         x, y, z, a, b, c = map(float, r[1:7])
         col = tuple(int(255 * float(v)) for v in r[7:10])
-        cx, cy = W / 2 - y * S, H / 2 - z * S
+        cx, cy = W / 2 - y * S, (top - z) * S
         if r[0] != "text":
             shape = d.rectangle if r[0] == "cube" else d.ellipse
             shape([cx - b * S / 2, cy - c * S / 2, cx + b * S / 2, cy + c * S / 2], fill=col)
