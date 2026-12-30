@@ -220,6 +220,8 @@ Il2CppObject* typeObject(Il2CppClass* c) {
     return c ? api.type_get_object(api.class_get_type(c)) : nullptr;
 }
 
+Il2CppClass* classOf(Il2CppObject* o) { return o ? api.object_get_class(o) : nullptr; }
+
 Ref::Ref(Il2CppObject* o) : handle_(o ? api.gchandle_new(o, false) : 0) {}
 Ref& Ref::operator=(Ref&& o) noexcept {
     if (this != &o) {

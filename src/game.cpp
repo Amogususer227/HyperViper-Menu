@@ -57,6 +57,16 @@ M meshCtor, meshAt, meshUv, meshColor, meshColor32, meshTriangles, meshSetTriang
 M textureCtor, texturePixels, texturePixelsLevel, textureColors, textureRaw, textureApply, textureApply2;
 C materialClass, meshRendererClass, filterClass, meshClass, textureClass, vec3Class, vec2Class, colorClass, color32Class, intClass, byteClass;
 bool panelReady = false;
+// For the Visual tab
+M trSetParent, trSetLocalPos, trGetLossyScale, trFind, trGetParent, trChildCount, trGetChild, goFind, goGetActive,
+    objName, componentGetObject, behaviourSetEnabled, rendererSetEnabled, rendererGetShared, rigActiveBody, sourceSetVolume;
+M findAll3, findAll2, findAll1;
+std::array<F, 7> boneFields;
+F rigColor, cosmeticsField, rigCamera, rigBodyRenderer, voiceField, ambienceSources;
+C bendClass, voiceClass, ambienceClass;
+bool monkeyHidden = false;
+M getCosmetics, photonName, photonPing, physicsGravity, timeGetScale;
+C windClass;
 
 // Unity objects can be destroyed while their C# half still exists.
 bool isAlive(Il2CppObject* o) {
@@ -354,6 +364,45 @@ bool init() {
     clipSetData = findMethod(clip, "SetData", {"System.Single[]", INT});
     sourcePlay = findMethod(audioSourceClass, "PlayOneShot", {"UnityEngine.AudioClip", FLT});
     panelReady = findPanel();
+
+    auto* behaviour = findClass(kCore, "UnityEngine", "Behaviour");
+    trSetParent = findMethod(transform, "SetParent", {"UnityEngine.Transform", BOOL});
+    trSetLocalPos = findMethod(transform, "set_localPosition", {V3});
+    trGetLossyScale = findMethod(transform, "get_lossyScale");
+    trFind = findMethod(transform, "Find", {STR});
+    trGetParent = findMethod(transform, "get_parent");
+    trChildCount = findMethod(transform, "get_childCount");
+    trGetChild = findMethod(transform, "GetChild", {INT});
+    goFind = findMethod(goClass, "Find", {STR});
+    goGetActive = findMethod(goClass, "get_activeSelf");
+    objName = findMethod(object, "get_name");
+    componentGetObject = findMethod(component, "get_gameObject");
+    behaviourSetEnabled = findMethod(behaviour, "set_enabled", {BOOL});
+    rendererSetEnabled = findMethod(rendererClass, "set_enabled", {BOOL});
+    rendererGetShared = findMethod(rendererClass, "get_sharedMaterial");
+    sourceSetVolume = findMethod(audioSourceClass, "set_volume", {FLT});
+    findAll3 = findMethod(object, "FindObjectsByType", {TYPE, "UnityEngine.FindObjectsInactive", "UnityEngine.FindObjectsSortMode"});
+    if (!findAll3) findAll2 = findMethod(object, "FindObjectsByType", {TYPE, "UnityEngine.FindObjectsSortMode"});
+    if (!findAll3 && !findAll2) findAll1 = findMethod(object, "FindObjectsOfType", {TYPE});
+    bendClass = bender;
+    boneFields = {findField(bender, "bodyBone"), findField(bender, "leftUpperArm"), findField(bender, "leftLowerArm"), findField(bender, "leftHand"),
+                  findField(bender, "rightUpperArm"), findField(bender, "rightLowerArm"), findField(bender, "rightHand")};
+    rigColor = findField(rigClass, "playerColor");
+    // Newer versions of the game make this list with a method
+    if (getCosmetics = findMethod(rigClass, "get_cosmetics"); !getCosmetics) cosmeticsField = findField(rigClass, "cosmetics");
+    auto* photon = findClass("PhotonUnityNetworking", "Photon.Pun", "PhotonNetwork");
+    photonName = findMethod(photon, "get_NickName");
+    photonPing = findMethod(photon, "GetPing");
+    physicsGravity = findMethod(physics, "get_gravity");
+    timeGetScale = findMethod(time, "get_timeScale");
+    windClass = findClass(kGame, "", "ForceVolume");
+    rigCamera = findField(rigClass, "mainCamera");
+    rigBodyRenderer = findField(rigClass, "bodyRenderer");
+    rigActiveBody = findMethod(findClass(kGame, "", "GorillaBodyRenderer"), "get_ActiveBody");
+    voiceClass = findClass(kGame, "", "GorillaSpeakerLoudness");
+    voiceField = findField(voiceClass, "loudness");
+    ambienceClass = findClass(kGame, "", "TimeOfDayDependentAudio");
+    ambienceSources = findField(ambienceClass, "audioSources");
     if (!panelReady) LOGI("the ImGui Menu isn't available in this version of the game");
     return ok;
 }
@@ -388,6 +437,21 @@ bool has(Need n) {
         case Need::Leave: return netLeave;
         case Need::Sounds: return localRig && handSound;
         case Need::Panel: return panelReady;
+        case Need::Models: return panelReady && trSetParent && trSetLocalPos && trSetLocalRot;
+        case Need::Body: return has(Need::Models) && localRig && componentGetObject && bendClass && std::all_of(boneFields.begin(), boneFields.end(), [](F f) { return f; });
+        case Need::Voice: return localRig && componentGetObject && voiceClass && voiceField;
+        case Need::Hide: return has(Need::Rig) && rigBodyRenderer && rigActiveBody && rendererSetEnabled;
+        case Need::Snow: return goFind && trFind && goSetActive && goGetActive && componentGetObject;
+        case Need::Leaves: return goFind && trChildCount && trGetChild && objName && componentGetObject && goSetActive && goGetActive;
+        case Need::SkyColor: return goFind && shaderFind && materialClass && materialCtor && rendererGetShared && rendererSetMaterial;
+        case Need::Ambience: return (findAll1 || findAll2 || findAll3) && ambienceClass && ambienceSources && behaviourSetEnabled && sourceSetVolume;
+        case Need::Cosmetics: return localRig && (getCosmetics || cosmeticsField) && rigCamera && trFind && trGetParent && goSetActive && goGetActive;
+        case Need::MapZones: return goFind && trChildCount && trGetChild && trGetLossyScale && componentGetObject && goGetActive;
+        case Need::Wind: return (findAll1 || findAll2 || findAll3) && windClass && trGetLossyScale;
+        case Need::Nickname: return photonName;
+        case Need::Gravity: return physicsGravity;
+        case Need::Clock: return timeGetScale;
+        case Need::Ping: return photonPing;
         case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
     }
@@ -524,6 +588,11 @@ std::optional<RigParts> rigTransforms() {
     if (!isAlive(p.body) || !isAlive(p.head) || !isAlive(p.left) || !isAlive(p.right)) return std::nullopt;
     return p;
 }
+void showBody(Il2CppObject* monkey, bool on) {
+    auto* look = field<Il2CppObject*>(monkey, rigBodyRenderer);
+    auto* skin = isAlive(look) ? call(rigActiveBody, look) : nullptr;
+    if (isAlive(skin)) call(rendererSetEnabled, skin, on);
+}
 using PostTick = void (*)(Il2CppObject*, MethodInfo const*);
 PostTick originalPostTick;
 void (*beforeRig)();
@@ -534,6 +603,7 @@ void postTickHook(Il2CppObject* self, MethodInfo const* m) {  // runs for everyo
     if (mine) beforeRig();
     originalPostTick(self, m);
     if (mine) afterRig();
+    if (mine && monkeyHidden) showBody(self, false);  // the game shows it again every frame
 }
 
 bool canBend() {
@@ -541,6 +611,7 @@ bool canBend() {
 }
 using LateUpdate = void (*)(Il2CppObject*, MethodInfo const*);
 LateUpdate originalBend;
+void (*afterBend)();
 // The game reads body tracking and bends everyone's torso and arms in one go. To get in between, it is told
 // that body tracking can't be used, after it has been read here.
 void bendHook(Il2CppObject* self, MethodInfo const* m) {
@@ -549,6 +620,7 @@ void bendHook(Il2CppObject* self, MethodInfo const* m) {
     if (ready) il2cpp::writeField(p, bendCan, &no);
     originalBend(self, m);
     if (ready) il2cpp::writeField(p, bendCan, &yes);
+    if (afterBend) afterBend();
 }
 }  // namespace
 
@@ -608,6 +680,11 @@ void watchRig(void (*before)(), void (*after)(), bool (*bend)()) {
     if (rigHook != kHooked) return;
     if (canBend()) il2cpp::replaceMessage(bendUpdate, reinterpret_cast<void*>(bendHook), reinterpret_cast<void**>(&originalBend));
     else LOGE("couldn't follow body tracking, so some rig mods look wrong while it's on");
+}
+
+bool whenPosed(void (*posed)()) {
+    afterBend = posed;
+    return originalBend;
 }
 
 void setTimeScale(float s) {
@@ -808,13 +885,12 @@ void Object::addPhysics(Vec3 velocity) {
     if (isAlive(rb)) call(bodySetVel, rb, velocity);
 }
 
-bool Panel::create(unsigned char const* pixels, int width, int height) {
-    auto* shader = findShader({"Sprites/Default", "UI/Default"});
-    if (!shader) { LOGE("no shader to draw the menu with"); return false; }
+namespace {
+Il2CppObject* makePicture(unsigned char const* pixels, int width, int height) {
     auto count = static_cast<size_t>(width) * static_cast<size_t>(height);
     il2cpp::Ref texture(il2cpp::newObject(textureClass));
     if (constexpr int kRgba32 = 4; true) call(textureCtor, texture.get(), width, height, kRgba32, false);
-    if (!isAlive(texture.get())) { LOGE("couldn't make the menu's picture"); return false; }
+    if (!isAlive(texture.get())) { LOGE("couldn't make a picture"); return nullptr; }
     if (textureColors) {
         il2cpp::Ref colors(il2cpp::newArray(colorClass, count));
         auto* to = static_cast<Color*>(il2cpp::arrayData(colors.get()));
@@ -829,6 +905,53 @@ bool Panel::create(unsigned char const* pixels, int width, int height) {
     }
     if (textureApply) call(textureApply, texture.get());
     else call(textureApply2, texture.get(), false, false);
+    return texture.get();
+}
+
+// The lists only change size when more is drawn, so nothing new is made for the garbage collector.
+template <class T>
+Il2CppObject* list(il2cpp::Ref& r, C c, std::vector<T> const& from) {
+    if (il2cpp::arrayLength(r.get()) != from.size()) r = il2cpp::Ref(il2cpp::newArray(c, from.size()));
+    if (r.get()) fill(r.get(), from);
+    return r.get();
+}
+void setTriangles(Il2CppObject* mesh, Il2CppObject* triangles) {
+    if (meshTriangles) call(meshTriangles, mesh, triangles);
+    else call(meshSetTriangles, mesh, triangles, 0);
+}
+// Vertex colours are used as they are, so a game that lights in linear colour needs them converted.
+void setColors(Il2CppObject* mesh, il2cpp::Ref& r, std::vector<Color> const& from) {
+    static bool const linear = get<int>(colorSpace, nullptr).value_or(1) == 1;
+    static std::array<float, 256> const curve = [] {
+        std::array<float, 256> t{};
+        for (size_t i = 0; i < 256; i++) {
+            float v = static_cast<float>(i) / 255;
+            t[i] = !linear ? v : v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    auto fix = [](float v) { return curve[static_cast<size_t>(std::clamp(v, 0.0f, 1.0f) * 255 + 0.5f)]; };
+    if (il2cpp::arrayLength(r.get()) != from.size()) r = il2cpp::Ref(il2cpp::newArray(meshColor ? colorClass : color32Class, from.size()));
+    if (!r.get()) return;
+    void* colors = il2cpp::arrayData(r.get());
+    for (size_t i = 0; i < from.size(); i++) {
+        Color c{fix(from[i].r), fix(from[i].g), fix(from[i].b), from[i].a};
+        if (meshColor) static_cast<Color*>(colors)[i] = c;
+        else {
+            auto* to = static_cast<unsigned char*>(colors) + i * 4;
+            to[0] = static_cast<unsigned char>(c.r * 255 + 0.5f), to[1] = static_cast<unsigned char>(c.g * 255 + 0.5f);
+            to[2] = static_cast<unsigned char>(c.b * 255 + 0.5f), to[3] = static_cast<unsigned char>(c.a * 255 + 0.5f);
+        }
+    }
+    call(meshColor ? meshColor : meshColor32, mesh, r.get());
+}
+}  // namespace
+
+bool Panel::create(unsigned char const* pixels, int width, int height) {
+    auto* shader = findShader({"Sprites/Default", "UI/Default"});
+    if (!shader) { LOGE("no shader to draw the menu with"); return false; }
+    il2cpp::Ref texture(makePicture(pixels, width, height));
+    if (!isAlive(texture.get())) return false;
 
     il2cpp::Ref material(il2cpp::newObject(materialClass));
     call(materialCtor, material.get(), shader);
@@ -856,45 +979,12 @@ bool Panel::alive() const { return isAlive(object_.get()) && isAlive(mesh_.get()
 void Panel::setMesh(PanelMesh const& m) {
     auto* mesh = mesh_.get();
     if (!isAlive(mesh)) return;
-    // Vertex colours are used as they are, so a game that lights in linear colour needs them converted.
-    static bool const linear = get<int>(colorSpace, nullptr).value_or(1) == 1;
-    static std::array<float, 256> const curve = [] {
-        std::array<float, 256> t{};
-        for (size_t i = 0; i < 256; i++) {
-            float v = static_cast<float>(i) / 255;
-            t[i] = !linear ? v : v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
-        }
-        return t;
-    }();
-    auto fix = [](float v) { return curve[static_cast<size_t>(std::clamp(v, 0.0f, 1.0f) * 255 + 0.5f)]; };
-    // The lists only change size when the menu grows, so nothing new is made for the garbage collector.
-    auto ensure = [](il2cpp::Ref& r, C c, size_t n) {
-        if (il2cpp::arrayLength(r.get()) != n) r = il2cpp::Ref(il2cpp::newArray(c, n));
-        return r.get();
-    };
-    ensure(at_, vec3Class, m.at.size());
-    ensure(uv_, vec2Class, m.uv.size());
-    ensure(color_, meshColor ? colorClass : color32Class, m.color.size());
-    ensure(triangles_, intClass, m.triangles.size());
-    if (!at_.get() || !uv_.get() || !color_.get() || !triangles_.get()) return;
-    fill(at_.get(), m.at);
-    fill(uv_.get(), m.uv);
-    fill(triangles_.get(), m.triangles);
-    void* colors = il2cpp::arrayData(color_.get());
-    for (size_t i = 0; i < m.color.size(); i++) {
-        Color c{fix(m.color[i].r), fix(m.color[i].g), fix(m.color[i].b), m.color[i].a};
-        if (meshColor) static_cast<Color*>(colors)[i] = c;
-        else {
-            auto* to = static_cast<unsigned char*>(colors) + i * 4;
-            to[0] = static_cast<unsigned char>(c.r * 255 + 0.5f), to[1] = static_cast<unsigned char>(c.g * 255 + 0.5f);
-            to[2] = static_cast<unsigned char>(c.b * 255 + 0.5f), to[3] = static_cast<unsigned char>(c.a * 255 + 0.5f);
-        }
-    }
-    call(meshAt, mesh, at_.get());
-    call(meshUv, mesh, uv_.get());
-    call(meshColor ? meshColor : meshColor32, mesh, color_.get());
-    if (meshTriangles) call(meshTriangles, mesh, triangles_.get());
-    else call(meshSetTriangles, mesh, triangles_.get(), 0);
+    auto *at = list(at_, vec3Class, m.at), *uv = list(uv_, vec2Class, m.uv), *triangles = list(triangles_, intClass, m.triangles);
+    if (!at || !uv || !triangles) return;
+    call(meshAt, mesh, at);
+    call(meshUv, mesh, uv);
+    setColors(mesh, color_, m.color);
+    setTriangles(mesh, triangles);
 }
 void Panel::setPose(Pose p, float scale) {
     auto* t = transform_.get();
@@ -905,6 +995,300 @@ void Panel::setPose(Pose p, float scale) {
 }
 void Panel::setVisible(bool on) {
     if (auto* o = object_.get(); isAlive(o)) call(goSetActive, o, on);
+}
+
+// ---- Smooth shapes ----
+bool Model::create(Look look, Picture const& picture, PanelMesh const& mesh) {
+    destroy();
+    static std::vector<std::pair<Picture const*, il2cpp::Ref>> pictures;
+    auto known = std::find_if(pictures.begin(), pictures.end(), [&picture](auto& p) { return p.first == &picture; });
+    if (known == pictures.end()) known = pictures.insert(pictures.end(), {&picture, il2cpp::Ref()});
+    if (!isAlive(known->second.get())) known->second = il2cpp::Ref(makePicture(picture.pixels.data(), picture.width, picture.height));
+    auto* shader = look == Solid ? findShader({"Universal Render Pipeline/Unlit", "Unlit/Texture"}) : findShader({"Sprites/Default", "UI/Default"});
+    if (!shader || !isAlive(known->second.get())) return false;
+
+    material_ = il2cpp::Ref(il2cpp::newObject(materialClass));
+    call(materialCtor, material_.get(), shader);
+    mesh_ = il2cpp::Ref(il2cpp::newObject(meshClass));
+    call(meshCtor, mesh_.get());
+    object_ = il2cpp::Ref(il2cpp::newObject(goClass));
+    call(goCtor, object_.get());
+    if (!isAlive(object_.get()) || !isAlive(mesh_.get()) || !isAlive(material_.get())) { destroy(); return false; }
+    call(materialTexture, material_.get(), known->second.get());
+    call(meshDynamic, mesh_.get());
+    auto* filter = call(goAddComponent, object_.get(), il2cpp::typeObject(filterClass));
+    auto* renderer = call(goAddComponent, object_.get(), il2cpp::typeObject(meshRendererClass));
+    if (!isAlive(filter) || !isAlive(renderer)) { destroy(); return false; }
+    call(filterMesh, filter, mesh_.get());
+    call(rendererSetMaterial, renderer, material_.get());
+    transform_ = il2cpp::Ref(call(goGetTransform, object_.get()));
+    setMesh(mesh);
+    return true;
+}
+bool Model::alive() const { return isAlive(object_.get()) && isAlive(mesh_.get()) && isAlive(material_.get()); }
+void Model::destroy() {
+    for (auto* r : {&object_, &mesh_, &material_}) destroyObject(r->get());
+    *this = Model();
+}
+void Model::setMesh(PanelMesh const& m) {
+    auto* mesh = mesh_.get();
+    if (!isAlive(mesh)) return;
+    auto *at = list(at_, vec3Class, m.at), *uv = list(uv_, vec2Class, m.uv), *triangles = list(triangles_, intClass, m.triangles);
+    if (!at || !uv || !triangles) return;
+    call(meshAt, mesh, at);
+    call(meshUv, mesh, uv);
+    if (!m.color.empty()) setColors(mesh, color_, m.color);
+    setTriangles(mesh, triangles);  // Unity also works out how big it is from these
+}
+void Model::setPoints(std::vector<Vec3> const& at) {
+    if (auto* mesh = mesh_.get(); isAlive(mesh) && il2cpp::arrayLength(at_.get()) == at.size()) call(meshAt, mesh, list(at_, vec3Class, at));
+}
+void Model::setUv(std::vector<Vec2> const& uv) {
+    if (auto* mesh = mesh_.get(); isAlive(mesh) && il2cpp::arrayLength(at_.get()) == uv.size()) call(meshUv, mesh, list(uv_, vec2Class, uv));
+}
+void Model::setColor(Color c) {
+    if (auto* m = material_.get(); isAlive(m)) call(materialSetColor, m, c);
+}
+
+namespace {
+Il2CppObject* ownPart(C type) {  // a script on your own monkey
+    auto* r = singleton(localRig);
+    auto* go = r && type ? call(componentGetObject, r) : nullptr;
+    auto* found = go ? call(goGetComponent, go, il2cpp::typeObject(type)) : nullptr;
+    return isAlive(found) ? found : nullptr;
+}
+Il2CppObject* boneTransform(Bone b) {
+    static il2cpp::Ref bender;
+    if (b == Bone::World || !has(Need::Body)) return nullptr;
+    if (!isAlive(bender.get())) bender = il2cpp::Ref(ownPart(bendClass));
+    auto* t = field<Il2CppObject*>(bender.get(), boneFields[static_cast<size_t>(b) - 1]);
+    return isAlive(t) ? t : nullptr;
+}
+}  // namespace
+std::optional<Pose> bone(Bone b) { return poseOf(boneTransform(b)); }
+float monkeySize() {
+    auto* t = boneTransform(Bone::Torso);
+    float s = t ? get<Vec3>(trGetLossyScale, t).value_or(Vec3{1, 1, 1}).y : 1;
+    return s > 0.01f ? s : 1;
+}
+bool Model::attach(Bone b) {
+    auto *t = transform_.get(), *to = boneTransform(b);
+    if (!isAlive(t) || (b != Bone::World && !to)) return false;
+    call(trSetParent, t, to, false);
+    return true;
+}
+void Model::setPose(Pose p, Vec3 size) {
+    auto* t = transform_.get();
+    if (!isAlive(t)) return;
+    call(trSetLocalPos, t, p.pos);
+    call(trSetLocalRot, t, p.rot);
+    call(trSetScale, t, size);
+}
+
+// ---- Things in the map, and your own monkey ----
+namespace {
+bool active(Il2CppObject* go) { return get<bool>(goGetActive, go).value_or(false); }
+Il2CppObject* findObject(char const* path) {
+    auto* go = call(goFind, nullptr, il2cpp::newString(path));
+    return isAlive(go) ? go : nullptr;
+}
+Il2CppObject* childOf(Il2CppObject* transform, char const* path) {
+    auto* t = isAlive(transform) ? call(trFind, transform, il2cpp::newString(path)) : nullptr;
+    return isAlive(t) ? t : nullptr;
+}
+// What is in a C# array or list. It keeps the array, so nothing in it can be cleaned up while it's being read.
+class Items {
+public:
+    explicit Items(Il2CppObject* from) {
+        static std::vector<std::pair<C, M>> known;  // how to turn each kind of list into an array
+        if (!from) return;
+        auto* type = il2cpp::classOf(from);
+        auto k = std::find_if(known.begin(), known.end(), [type](auto& p) { return p.first == type; });
+        if (k == known.end()) k = known.insert(known.end(), {type, il2cpp::findMethod(type, "ToArray")});
+        array_ = il2cpp::Ref(k->second ? call(k->second, from) : from);
+        count_ = il2cpp::arrayLength(array_.get());
+    }
+    size_t size() const { return count_; }
+    Il2CppObject* operator[](size_t i) const { return static_cast<Il2CppObject**>(il2cpp::arrayData(array_.get()))[i]; }
+
+private:
+    il2cpp::Ref array_;
+    size_t count_ = 0;
+};
+Il2CppObject* findAll(C type) {  // every one of these scripts in the map
+    auto* t = il2cpp::typeObject(type);
+    int inactive = 1, unsorted = 0;  // FindObjectsInactive.Include, FindObjectsSortMode.None
+    return findAll3 ? call(findAll3, nullptr, t, inactive, unsorted) : findAll2 ? call(findAll2, nullptr, t, unsorted) : call(findAll1, nullptr, t);
+}
+Il2CppObject* cosmeticsOf(Il2CppObject* monkey) { return getCosmetics ? call(getCosmetics, monkey) : field<Il2CppObject*>(monkey, cosmeticsField); }
+// Objects that were switched off here, to switch on again
+struct Hidden {
+    std::vector<il2cpp::Ref> items;
+    void hide(Il2CppObject* go) {
+        if (!isAlive(go) || !active(go)) return;
+        if (std::none_of(items.begin(), items.end(), [go](auto& r) { return r.get() == go; })) items.emplace_back(go);
+        call(goSetActive, go, false);
+    }
+    void show() {
+        for (auto& r : items) if (isAlive(r.get())) call(goSetActive, r.get(), true);
+        items.clear();
+    }
+} leaves, cosmetics;
+}  // namespace
+
+void setSnow(bool on) {
+    // The snow is always in the forest. The game's own script hides it unless it is snowing, so that is paused.
+    static il2cpp::Ref snow, flakes, script;
+    static bool was[2]{};
+    if (!on) {
+        if (isAlive(flakes.get())) call(goSetActive, flakes.get(), was[1]);
+        if (isAlive(snow.get())) call(goSetActive, snow.get(), was[0]);
+        if (isAlive(script.get())) call(behaviourSetEnabled, script.get(), true);
+        for (auto* r : {&snow, &flakes, &script}) r->reset();
+        return;
+    }
+    bool fresh = !isAlive(snow.get());
+    if (fresh) {
+        auto* weather = findObject("Environment Objects/LocalObjects_Prefab/Forest/Environment/WeatherDayNight");
+        auto* found = weather ? childOf(call(goGetTransform, weather), "snow") : nullptr;
+        if (!found) return;
+        auto* partic = childOf(found, "snow partic");
+        snow = il2cpp::Ref(call(componentGetObject, found));
+        flakes = il2cpp::Ref(partic ? call(componentGetObject, partic) : nullptr);
+        script = il2cpp::Ref(ambienceClass ? call(goGetComponent, snow.get(), il2cpp::typeObject(ambienceClass)) : nullptr);
+        was[0] = active(snow.get());
+        was[1] = isAlive(flakes.get()) && active(flakes.get());
+    }
+    if (isAlive(script.get())) call(behaviourSetEnabled, script.get(), false);
+    call(goSetActive, snow.get(), true);
+    if (isAlive(flakes.get())) call(goSetActive, flakes.get(), true);
+}
+
+void hideLeaves(bool on) {
+    if (!on) { leaves.show(); return; }
+    for (auto* path : {"Environment Objects/LocalObjects_Prefab/Forest", "RankedMain/Ranked_Layout/Ranked_Forest_prefab"}) {
+        auto* map = findObject(path);
+        auto* t = map ? call(goGetTransform, map) : nullptr;
+        int count = t ? get<int>(trChildCount, t).value_or(0) : 0;
+        // As in ii's: the leaves are the last three pieces that share one name
+        std::vector<std::pair<std::string, std::vector<il2cpp::Ref>>> named;
+        for (int i = 0; i < count; i++) {
+            auto* child = call(trGetChild, t, i);
+            auto* label = isAlive(child) ? call(objName, child) : nullptr;
+            std::string name = label ? il2cpp::toString(label) : "";
+            if (!name.starts_with("UnityTempFile")) continue;
+            auto same = std::find_if(named.begin(), named.end(), [&name](auto& n) { return n.first == name; });
+            if (same == named.end()) named.emplace_back(name, std::vector<il2cpp::Ref>()), same = named.end() - 1;
+            same->second.emplace_back(call(componentGetObject, child));
+        }
+        auto last = std::find_if(named.rbegin(), named.rend(), [](auto& n) { return n.second.size() == 3; });
+        if (last != named.rend()) for (auto& go : last->second) leaves.hide(go.get());
+    }
+}
+
+void setAmbience(bool on) {
+    static std::vector<il2cpp::Ref> quiet;
+    if (on) {
+        for (auto& r : quiet) if (isAlive(r.get())) call(behaviourSetEnabled, r.get(), true);  // it sets its own volume again
+        quiet.clear();
+        return;
+    }
+    Items scripts(findAll(ambienceClass));
+    for (size_t i = 0; i < scripts.size(); i++) {
+        auto* script = scripts[i];
+        if (!isAlive(script)) continue;
+        if (std::none_of(quiet.begin(), quiet.end(), [script](auto& r) { return r.get() == script; })) quiet.emplace_back(script);
+        call(behaviourSetEnabled, script, false);
+        Items sources(field<Il2CppObject*>(script, ambienceSources));
+        for (size_t n = 0; n < sources.size(); n++) if (isAlive(sources[n])) call(sourceSetVolume, sources[n], 0.0f);
+    }
+}
+
+void hideCosmetics(bool on) {
+    if (!on) { cosmetics.show(); return; }
+    auto* r = singleton(localRig);
+    if (!r) return;
+    auto* cam = field<Il2CppObject*>(r, rigCamera);
+    auto* onCamera = isAlive(cam) ? childOf(call(goGetTransform, cam), "HeadCosmetics") : nullptr;
+    auto* onHead = childOf(call(componentGetTransform, r), "rig/head");
+    Items all(cosmeticsOf(r));
+    for (size_t i = 0; i < all.size(); i++) {
+        auto* go = all[i];
+        if (!isAlive(go) || !active(go)) continue;
+        auto* parent = call(trGetParent, call(goGetTransform, go));
+        if (parent && (parent == onCamera || parent == onHead)) cosmetics.hide(go);
+    }
+}
+
+void setSkyColor(std::optional<Color> c) {
+    static il2cpp::Ref renderer, old, paint;
+    if (!c) {
+        if (isAlive(renderer.get()) && isAlive(old.get())) call(rendererSetMaterial, renderer.get(), old.get());
+        destroyObject(paint.get());
+        for (auto* r : {&renderer, &old, &paint}) r->reset();
+        return;
+    }
+    if (!isAlive(renderer.get())) {
+        static int wait = 0;
+        if (wait-- > 0) return;
+        wait = 60;
+        auto* sky = findObject("Environment Objects/LocalObjects_Prefab/Standard Sky");
+        auto* found = sky ? call(goGetComponent, sky, il2cpp::typeObject(rendererClass)) : nullptr;
+        if (!isAlive(found)) return;
+        wait = 0;
+        renderer = il2cpp::Ref(found);
+        old = il2cpp::Ref();
+    }
+    if (!isAlive(paint.get())) {
+        auto* shader = findShader({"Universal Render Pipeline/Unlit"});
+        if (!shader) return;
+        paint = il2cpp::Ref(il2cpp::newObject(materialClass));
+        call(materialCtor, paint.get(), shader);
+    }
+    call(materialSetColor, paint.get(), *c);
+    auto* now = call(rendererGetShared, renderer.get());  // the game changes it as the day goes by
+    if (now == paint.get()) return;
+    old = il2cpp::Ref(now);
+    call(rendererSetMaterial, renderer.get(), paint.get());
+}
+
+void hideMonkey(bool on) {
+    monkeyHidden = on;
+    if (auto* r = singleton(localRig)) showBody(r, !on);
+}
+float voice() {
+    static il2cpp::Ref listener;
+    if (!isAlive(listener.get())) listener = il2cpp::Ref(ownPart(voiceClass));
+    return field<float>(listener.get(), voiceField);
+}
+Color monkeyColor() {
+    Color c = field<Color>(singleton(localRig), rigColor, Color{0.45f, 0.3f, 0.2f, 1});
+    return {c.r, c.g, c.b, 1};
+}
+
+std::string nickname() { return il2cpp::toString(call(photonName, nullptr)); }
+float worldGravity() { return get<Vec3>(physicsGravity, nullptr).value_or(Vec3{}).y; }
+float timeScale() { return get<float>(timeGetScale, nullptr).value_or(1); }
+int ping() { return get<int>(photonPing, nullptr).value_or(0); }
+
+std::vector<Zone> zones(ZoneKind kind) {
+    std::vector<Zone> all;
+    auto add = [&all](Il2CppObject* t) {
+        auto pose = poseOf(t);
+        auto size = pose ? get<Vec3>(trGetLossyScale, t) : std::nullopt;
+        if (size && all.size() < 150) all.push_back({*pose, *size});
+    };
+    if (kind == ZoneKind::Wind) {
+        Items winds(findAll(windClass));
+        for (size_t i = 0; i < winds.size(); i++) if (isAlive(winds[i])) add(call(componentGetTransform, winds[i]));
+        return all;
+    }
+    auto* parent = findObject(kind == ZoneKind::Map ? "Environment Objects/TriggerZones_Prefab/ZoneTransitions_Prefab" : "Environment Objects/TriggerZones_Prefab/JoinRoomTriggers_Prefab");
+    auto* t = parent ? call(goGetTransform, parent) : nullptr;
+    int count = t ? get<int>(trChildCount, t).value_or(0) : 0;
+    for (int i = 0; i < count; i++)
+        if (auto* child = call(trGetChild, t, i); isAlive(child) && active(call(componentGetObject, child))) add(child);
+    return all;
 }
 
 }  // namespace game

@@ -14,6 +14,7 @@
 #include "menu_state.hpp"
 #include "rig.hpp"
 #include "sound.hpp"
+#include "visual.hpp"
 
 using game::Need, game::Object, game::Shape, game::Tune, game::Quality;
 using In = game::Input;
@@ -623,7 +624,7 @@ Props<6> tail;
 // ---- HUD ----
 Object hudText;
 bool hudSpeed, hudHeight, hudFps, hudClock, hudLobby, hudTravel, hudCompass, hudTimer, hudCoords, hudPlaytime,
-    hudFrames, hudFrameTime, hudAverage, hudMemory, hudAngle;
+    hudFrames, hudFrameTime, hudAverage, hudMemory, hudAngle, hudName, hudNameLength, hudColor, hudGravity, hudTimeScale, hudBeat, hudPing;
 struct { double start = -1; long frames = 0; } session;
 double timerStart = 0;
 float travelled = 0, fps = 72;
@@ -639,7 +640,7 @@ void hud(Frame& f) {
     static Every ready;
     static int shown = 0;
     int lines = hudSpeed + hudHeight + hudFps + hudClock + hudLobby + hudTravel + hudCompass + hudTimer + hudCoords + hudPlaytime +
-                hudFrames + hudFrameTime + hudAverage + hudMemory + hudAngle;
+                hudFrames + hudFrameTime + hudAverage + hudMemory + hudAngle + hudName + hudNameLength + hudColor + hudGravity + hudTimeScale + hudBeat + hudPing;
     if (!lines) { hudText.destroy(); return; }
     float height = std::max(0.06f, 0.022f * static_cast<float>(lines));  // grows, so the text stays readable
     if (!hudText.alive() || lines != shown) { hudText.destroy(); hudText = Object::text({0.3f, height}, {1, 0.75f, 0.49f}); ready.last = -1; }
@@ -682,6 +683,17 @@ void hud(Frame& f) {
     if (hudFrameTime) line("%.1f ms", 1000 / fps);
     if (hudAverage) line("Average %.0f FPS", static_cast<double>(session.frames) / std::max(1.0, clock_ - session.start));
     if (hudMemory) line("Memory %ld MB", memoryUsed());
+    if (hudName) line("%.40s", game::nickname().c_str());
+    if (hudNameLength) line("%zu chars", game::nickname().size());
+    if (hudColor) {
+        Color c = game::monkeyColor();
+        auto part = [](float v) { return static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
+        line("#%02X%02X%02X", part(c.r), part(c.g), part(c.b));
+    }
+    if (hudGravity) line("Gravity %.1f", game::worldGravity());
+    if (hudTimeScale) line("Time x%.2f", game::timeScale());
+    if (hudBeat) line("%s", session.frames / 60 % 2 ? ".." : "bump");
+    if (hudPing) line("Ping %d ms", game::ping());
     hudText.setText(s);
 }
 
@@ -1139,6 +1151,11 @@ std::vector<Category> build() {
     }});
 
     auto fog = [](char const* n, void (*tick)(Frame&)) { return toggle(n, Need::Fog, tick, game::resetFog, nullptr, kFog); };
+    all.push_back(visualCategory());
+    for (auto& m : {
+        flag<&hudName>("Nickname Overlay", Need::Nickname), flag<&hudNameLength>("Nickname Length Overlay", Need::Nickname), flag<&hudColor>("Color Overlay", Need::Rig),
+        flag<&hudGravity>("Gravity Overlay", Need::Gravity), flag<&hudTimeScale>("Time Scale Overlay", Need::Clock), flag<&hudBeat>("Heartbeat Overlay"),
+        flag<&hudPing>("Ping Overlay", Need::Ping)}) all.back().mods.push_back(m);
     all.push_back({"World", {
         action("Morning", Need::Sky, [](Frame&) { game::setTimeOfDay(1); }),
         action("Day", Need::Sky, [](Frame&) { game::setTimeOfDay(3); }),

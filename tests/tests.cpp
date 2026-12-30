@@ -12,6 +12,7 @@
 #include "imgui_menu.hpp"
 #include "menu_state.hpp"
 #include "mod.hpp"
+#include "models.hpp"
 #include "mods.hpp"
 #include "vtable.hpp"
 
@@ -19,7 +20,7 @@ static int failures = 0;
 #define CHECK(x) ((x) ? void() : (failures++, void(std::printf("FAILED line %d: %s\n", __LINE__, #x))))
 
 // ---- Simulated game ----
-struct Il2CppObject { bool alive = true, visible = true, isText = false; game::Shape shape = game::Shape::Cube; Pose pose; Vec3 size; Color color; std::string text; };
+struct Il2CppObject { bool alive = true, visible = true, isText = false, isModel = false; game::PanelMesh mesh; game::Picture const* picture = nullptr; game::Bone on = game::Bone::World; game::Shape shape = game::Shape::Cube; Pose pose; Vec3 size; Color color; std::string text; };
 static std::set<Il2CppObject*> live;
 namespace il2cpp {
 Ref::Ref(Il2CppObject* o) : handle_(reinterpret_cast<uintptr_t>(o)) {}
@@ -57,9 +58,36 @@ game::Torso bend;
 Quat seenTorso() { return rig.body.rot * (bending ? bend.body : Quat{}); }  // what everyone sees
 size_t peak = 0;
 struct { bool made = false, visible = false, works = true; Pose pose; float scale = 1; game::PanelMesh mesh; } panel;  // the ImGui Menu
+// Your monkey's joints, with the arms hanging down
+Pose bones[]{{{0, 1.6f, 0}, {}},
+    {{-0.1299f, 1.5640f, -0.0106f}, {-0.1202f, 0.0034f, 0.9843f, 0.1294f}},
+    {{-0.2336f, 1.1714f, -0.0206f}, {0.9645f, -0.0794f, -0.2196f, 0.1234f}},
+    {{-0.2714f, 0.8061f, 0.0836f}, {0.0247f, 0.1005f, 0.9659f, 0.2374f}},
+    {{0.1299f, 1.5639f, -0.0106f}, {-0.1202f, -0.0034f, -0.9843f, 0.1293f}},
+    {{0.2336f, 1.1714f, -0.0206f}, {0.9645f, 0.0794f, 0.2196f, 0.1234f}},
+    {{0.2714f, 0.8061f, 0.0836f}, {0.0247f, -0.1005f, -0.9659f, 0.2374f}}};
+bool boned = true, snow = false, leavesHidden = false, quiet = false, bare = false, monkeyHidden = false, skyPainted = false, follows = true;
+float voice = 0.05f;
+void (*posed)() = nullptr;
 }  // namespace sim
 
 namespace game {
+void setSnow(bool on) { sim::snow = on; sim::changes++; }
+void hideLeaves(bool on) { sim::leavesHidden = on; sim::changes++; }
+void setAmbience(bool on) { sim::quiet = !on; sim::changes++; }
+void hideCosmetics(bool on) { sim::bare = on; sim::changes++; }
+void setSkyColor(std::optional<Color> c) { sim::skyPainted = c.has_value(); sim::changes++; }
+void hideMonkey(bool on) { sim::monkeyHidden = on; sim::changes++; }
+float voice() { return sim::voice; }
+Color monkeyColor() { return {0.75f, 0.42f, 0.25f, 1}; }
+std::string nickname() { return "MONKE"; }
+float worldGravity() { return -9.81f; }
+float timeScale() { return sim::timeScale; }
+int ping() { return 42; }
+std::vector<Zone> zones(ZoneKind) { return {{{{1, 1, 5}, {}}, {2, 2, 1}}, {{{-4, 1, 5}, {}}, {1, 3, 1}}}; }
+bool whenPosed(void (*posed)()) { sim::posed = posed; return sim::follows; }
+std::optional<Pose> bone(Bone b) { return sim::boned && b != Bone::World ? std::optional(sim::bones[int(b) - 1]) : std::nullopt; }
+float monkeySize() { return 1; }
 bool has(Need n) { return !sim::missing.contains(n); }
 LobbyInfo lobbyInfo() { return sim::lobby; }
 std::optional<Input> input() { return sim::loaded ? std::optional(sim::in) : std::nullopt; }
@@ -147,6 +175,22 @@ void Object::setColor(Color c) { if (alive()) object_.get()->color = c; }
 void Object::setVisible(bool on) { if (alive()) object_.get()->visible = on; }
 void Object::setText(std::string const& s) { if (alive()) object_.get()->text = s; }
 void Object::addPhysics(Vec3) {}
+bool Model::create(Look, Picture const& picture, PanelMesh const& m) {
+    destroy();
+    CHECK(m.at.size() == m.uv.size() && picture.pixels.size() == size_t(picture.width) * size_t(picture.height) * 4);
+    auto* o = make();
+    o->isModel = true, o->mesh = m, o->picture = &picture;
+    object_ = il2cpp::Ref(o);
+    return true;
+}
+bool Model::alive() const { return object_.get() && object_.get()->alive; }
+void Model::destroy() { if (alive()) { object_.get()->alive = false; live.erase(object_.get()); } object_.reset(); }
+void Model::setMesh(PanelMesh const& m) { object_.get()->mesh = m; }
+void Model::setPoints(std::vector<Vec3> const& at) { CHECK(at.size() == object_.get()->mesh.at.size()); object_.get()->mesh.at = at; }
+void Model::setUv(std::vector<Vec2> const& uv) { CHECK(uv.size() == object_.get()->mesh.at.size()); object_.get()->mesh.uv = uv; }
+bool Model::attach(Bone b) { if (b != Bone::World && !bone(b)) return false; object_.get()->on = b; return true; }
+void Model::setPose(Pose p, Vec3 size) { object_.get()->pose = p, object_.get()->size = size; }
+void Model::setColor(Color c) { object_.get()->color = c; }
 bool Panel::create(unsigned char const* pixels, int w, int h) {
     if (!sim::panel.works) return false;
     std::ofstream("letters.raw", std::ios::binary).write(reinterpret_cast<char const*>(pixels), w * h * 4);
@@ -198,6 +242,7 @@ static void frames(int n) {
         modFrame(now);
         if (!sim::rigFirst) postTick();
         if (!sim::bendFirst) bend();
+        if (sim::follows && sim::posed) sim::posed();
     }
 }
 
@@ -240,7 +285,8 @@ static void dump(char const* file) {  // for tests/render.py
 static bool restored() {
     return sim::tunes[0] == 6.5f && sim::tunes[1] == 1.1f && sim::tunes[2] == 0.00425f && sim::tunes[3] == 0.03f && sim::tunes[4] == 0.5f && sim::collisions && sim::mic.rate == 16000 && sim::mic.bits == 20000 &&
            sim::arm == 1 && sim::timeScale == 1 && sim::volume == 1 && sim::view == 500 && sim::quality[0] == 1 &&
-           sim::quality[1] == 0 && sim::quality[2] == 4 && !sim::frozen && !sim::fog && !sim::weather && !sim::bright;
+           sim::quality[1] == 0 && sim::quality[2] == 4 && !sim::frozen && !sim::fog && !sim::weather && !sim::bright &&
+           !sim::snow && !sim::leavesHidden && !sim::quiet && !sim::bare && !sim::monkeyHidden && !sim::skyPainted;
 }
 
 static void testLobby() {
@@ -343,7 +389,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 395);  // README.md says how many
+    CHECK(total == 417);  // README.md says how many
 }
 
 static void enableAll() {
@@ -400,6 +446,207 @@ static void testLock() {
     sim::lobby = {true, true, "x"};
     frames(2);
     CHECK(!anyOn());
+}
+
+// The mod's own shapes as they'd be drawn, for tests/render_models.py
+static void dumpModels(char const* file) {
+    std::ofstream out(file, std::ios::binary);
+    for (auto* o : live) {
+        if (!o->isModel || o->mesh.at.size() < 100) continue;
+        Pose base = o->on == game::Bone::World ? Pose{} : *game::bone(o->on);
+        uint32_t n[]{uint32_t(o->mesh.at.size()), uint32_t(o->mesh.triangles.size()), uint32_t(o->picture->width), uint32_t(o->picture->height)};
+        out.write(reinterpret_cast<char*>(n), sizeof n).write(reinterpret_cast<char*>(&o->color), sizeof o->color);
+        for (auto p : o->mesh.at) { Vec3 w = (base * o->pose * Pose{{p.x * o->size.x, p.y * o->size.y, p.z * o->size.z}, {}}).pos; out.write(reinterpret_cast<char*>(&w), sizeof w); }
+        out.write(reinterpret_cast<char*>(o->mesh.uv.data()), std::streamsize(o->mesh.uv.size() * sizeof(Vec2)));
+        out.write(reinterpret_cast<char*>(o->mesh.triangles.data()), std::streamsize(o->mesh.triangles.size() * sizeof(int)));
+        out.write(reinterpret_cast<char const*>(o->picture->pixels.data()), std::streamsize(o->picture->pixels.size()));
+    }
+}
+static Mod& modNamed(std::string const& name) {
+    for (auto& c : categories()) for (auto& m : c.mods) if (m.name == name) return m;
+    std::abort();
+}
+static void click(std::string const& name) {
+    Frame f{sim::in, sim::in, sim::head, sim::left, sim::right, sim::vel, sim::pos, 0.014f, now};
+    press(modNamed(name), f);
+}
+static Il2CppObject* modelOn(game::Bone b, size_t least) {
+    for (auto* o : live) if (o->isModel && o->on == b && o->mesh.at.size() >= least) return o;
+    return nullptr;
+}
+static std::string words(char const* start) {
+    for (auto* o : live) if (o->isText && o->text.rfind(start, 0) == 0) return o->text;
+    return "";
+}
+
+static void testVisual() {
+    using game::Bone;
+    auto& tab = *std::find_if(categories().begin(), categories().end(), [](auto& c) { return c.name == "Visual"; });
+    CHECK(tab.mods.size() == 22);
+    sim::in = {};
+    sim::head = {{0, 1.7f, 0}, {}};
+    Pose hand = sim::bones[6];
+    auto move = [&](float y) { sim::bones[6].pos = {0.2f, y, 0.45f}; };
+    move(1.4f);
+    click("Weight Monkey");
+    frames(3);
+    auto* bell = modelOn(Bone::World, 5000);
+    CHECK(bell && words("Grab me") != "" && !modelOn(Bone::Torso, 100));
+    // Gripping far away from it does nothing
+    sim::bones[6].pos = {1.5f, 1, 0};
+    sim::in.rightGrab = true;
+    frames(3);
+    CHECK(modelOn(Bone::World, 5000));
+    sim::in.rightGrab = false;
+    frames(2);
+    sim::bones[6].rot = {};
+    sim::bones[6].pos = bell->pose.pos - Vec3{0.045f, 0.085f, 0};
+    sim::in.rightGrab = true;
+    frames(2);
+    CHECK(modelOn(Bone::RightHand, 5000) == bell && words("Curl") != "");
+    auto lift = [&] { move(1.0f); frames(12); move(1.55f); frames(12); };
+    move(1.35f), frames(4);  // not low enough to count again after each lift
+    for (int i = 1; i <= 7; i++) {
+        lift();
+        int reps = std::min(i, 5);
+        CHECK(words(reps == 5 ? "MAX" : (std::to_string(reps) + " / 5").c_str()) != "");
+        auto* body = modelOn(Bone::Torso, 5000);
+        CHECK(body);
+        if (i == 1) CHECK(body && body->mesh.at.size() == body->mesh.uv.size());
+        move(1.4f), frames(6), move(1.55f), frames(6);  // half a lift
+        CHECK(words(reps == 5 ? "MAX" : (std::to_string(reps) + " / 5").c_str()) != "");
+    }
+    frames(200);
+    auto* body = modelOn(Bone::Torso, 5000);
+    CHECK(body);
+    // Every point stays near your body, and both sides match while the arms do
+    float most = 0, widest[2]{};
+    for (auto p : body->mesh.at) {
+        most = std::max(most, length(p));
+        if (p.y > -0.4f) widest[p.x > 0] = std::max(widest[p.x > 0], std::fabs(p.x));
+        CHECK(std::isfinite(p.x + p.y + p.z));
+    }
+    std::printf("muscles reach %.2f m, %.3f and %.3f wide\n", most, widest[0], widest[1]);
+    CHECK(most < 1 && std::fabs(widest[0] - widest[1]) < 0.02f && widest[0] > 0.25f);
+    for (auto uv : body->mesh.uv) CHECK(uv.y > 0.5f && uv.y < 1 && uv.x > 0 && uv.x < 0.25f);  // only skin
+    auto look = [&](char const* file, Pose from) { Pose old = sim::head; sim::head = from; frames(2); dumpModels(file); sim::head = old; };
+    Pose rested = sim::bones[6];
+    sim::bones[6] = hand;
+    look("muscles-front.bin", {{0, 1.6f, 2.2f}, yaw(kPi)});
+    look("muscles-back.bin", {{0, 1.6f, -2.2f}, {}});
+    look("muscles-side.bin", {{-1.6f, 1.7f, 1.5f}, yaw(kPi * 0.75f)});
+    // The biceps swells when you bend your arm
+    auto front = [&] { return modelOn(Bone::Torso, 5000)->mesh.at; };
+    auto straight = front();
+    Pose arm = sim::bones[2];
+    sim::bones[2].rot = sim::bones[1].rot * euler(150, 0, 0);
+    frames(2);
+    auto bent = front();
+    float swell = 0;
+    for (size_t i = 0; i < bent.size(); i++) if (straight[i].x < 0 && straight[i].y > -0.3f) swell = std::max(swell, length(bent[i] - straight[i]));
+    CHECK(swell > 0.008f && swell < 0.05f);
+    sim::bones[2] = arm;
+    sim::bones[6] = rested;
+    // It stays in your hand until you let go, then hovers, and follows when you walk away
+    sim::in.rightGrab = false;
+    frames(3);
+    CHECK(modelOn(Bone::World, 5000));
+    sim::head.pos.x += 6;
+    frames(200);
+    CHECK(length(modelOn(Bone::World, 5000)->pose.pos - sim::head.pos) < 1.4f);
+    sim::head.pos.x -= 6;
+    // Workout Monkey is the other way to get muscles, so it takes over
+    click("Workout Monkey");
+    frames(2);
+    CHECK(!modNamed("Weight Monkey").enabled && !modelOn(Bone::World, 5000));
+    auto points = [&] { return modelOn(Bone::Torso, 5000)->mesh.at; };
+    auto apart = [&](std::vector<Vec3> const& a, std::vector<Vec3> const& b) {  // how far the skin moved, on average, in mm
+        float sum = 0;
+        for (size_t i = 0; i < a.size(); i++) sum += length(a[i] - b[i]);
+        return sum * 1000 / static_cast<float>(a.size());
+    };
+    sim::bones[6] = hand;
+    Vec3 was = sim::vel;
+    auto start = points();
+    look("workout-0.bin", {{0, 1.6f, 2.2f}, yaw(kPi)});
+    // Standing still or flying doesn't count
+    sim::vel = {}, sim::touching = true;
+    frames(300);
+    sim::touching = false;
+    frames(100);
+    sim::vel = {5, 0, 0};
+    frames(72 * 30);
+    CHECK(apart(points(), start) < 0.05f);
+    // Running does, in small steps: first slimmer, then normal for a while, then muscles
+    auto last = points(), slim = last, normal = last;
+    float jump = 0;
+    for (int second = 1; second <= 170; second++) {
+        for (int i = 0; i < 72; i++) {
+            sim::vel = {5, 0, 0}, sim::touching = i % 30 == 0;  // a hand on the ground now and then
+            frames(1);
+            auto next = points();
+            for (size_t k = 0; k < next.size(); k += 7) jump = std::max(jump, length(next[k] - last[k]));
+            last = std::move(next);
+        }
+        if (second == 25) slim = last;
+        if (second == 60) normal = last;
+        for (int shot : {25, 60, 95}) if (second == shot) look(("workout-" + std::to_string(shot) + ".bin").c_str(), {{0, 1.6f, 2.2f}, yaw(kPi)});
+    }
+    look("workout-170.bin", {{0, 1.6f, 2.2f}, yaw(kPi)});
+    float lost = apart(start, normal), won = apart(normal, last), half = apart(start, slim);
+    std::printf("workout: %.1f mm slimmer, then %.1f mm of muscle, at most %.2f mm in a frame\n", lost, won, jump * 1000);
+    CHECK(lost > 3 && won > 8 && half > lost * 0.2f && half < lost * 0.8f && jump < 0.002f);
+    sim::vel = was, sim::touching = false;
+    // No Limb Mode replaces it, and it starts over next time
+    click("No Limb Mode");
+    frames(2);
+    CHECK(!modNamed("Workout Monkey").enabled && !modelOn(Bone::Torso, 100) && sim::monkeyHidden);
+    click("No Limb Mode");
+    click("Workout Monkey");
+    frames(2);
+    CHECK(apart(points(), start) < 0.05f);
+    click("Workout Monkey");
+    frames(1);  // the list of enabled mods goes too
+    CHECK(live.empty() && restored());
+    // Starting again begins with a normal body, also when the game can't call back after bending
+    sim::follows = false;
+    click("Weight Monkey");
+    frames(5);
+    CHECK(words("Grab me") != "" && !modelOn(Bone::Torso, 100));
+    click("Weight Monkey");
+    sim::follows = true;
+    // Without your monkey's bones nothing is drawn wrong
+    sim::boned = false;
+    for (auto* n : {"Weight Monkey", "Info Watch"}) click(n);
+    frames(5);
+    CHECK(!modelOn(Bone::Torso, 1));
+    for (auto* n : {"Weight Monkey", "Info Watch"}) click(n);
+    sim::boned = true;
+    click("Info Watch");
+    frames(30);
+    CHECK(modelOn(Bone::LeftHand, 1000) && !live.empty());
+    Pose wrist = sim::bones[3];
+    CHECK(std::any_of(live.begin(), live.end(), [](auto* o) { return o->text.find("FPS") != o->text.npos; }));
+    for (auto* o : live) if (o->text.find("FPS") != o->text.npos) {
+        Vec3 out = rotate(inverse(wrist.rot), rotate(o->pose.rot, {0, 0, -1}));  // it faces away from the palm
+        CHECK(length(out - Vec3{1, 0, 0}) < 1e-3f);
+    }
+    look("watch.bin", {wrist.pos + rotate(wrist.rot, {0.35f, 0, -0.05f}), lookAlong(rotate(wrist.rot, {-1, 0, 0}))});
+    click("Info Watch");
+    click("Weight Monkey");
+    frames(3);
+    look("dumbbell.bin", {{0.15f, 1.65f, 0.05f}, {}});
+    click("Weight Monkey");
+    frames(1);
+    CHECK(live.empty());
+
+    for (auto* n : {"Nickname Overlay", "Nickname Length Overlay", "Color Overlay", "Gravity Overlay", "Time Scale Overlay", "Ping Overlay"}) click(n);
+    frames(20);
+    CHECK(words("MONKE") == "MONKE\n5 chars\n#BF6B40\nGravity -9.8\nTime x1.00\nPing 42 ms");
+    for (auto* n : {"Nickname Overlay", "Nickname Length Overlay", "Color Overlay", "Gravity Overlay", "Time Scale Overlay", "Ping Overlay"}) click(n);
+    frames(1);
+    sim::bones[6] = hand;
+    CHECK(live.empty() && restored());
 }
 
 static void testPredictions() {
@@ -1877,7 +2124,7 @@ static void click(float x, float y) {
     sim::in.rightTrigger = 1; frames(8);
     sim::in.rightTrigger = 0; frames(8);
 }
-static void clickTab(int i) { click(140, 96.0f + 44 * static_cast<float>(i)); }
+static void clickTab(int i) { click(140, 95.0f + 42 * static_cast<float>(i)); }
 static void clickRow(int i, float top = 102) { click(600, top + 30 + 68 * static_cast<float>(i)); }
 static void clickKey(char id) {
     for (auto k : menu::kKeys) if (k.id == id) click(735 - k.y * 2225, 575 + (2 * menu::kKeyStep - k.z) / menu::kKeyStep * 58);
@@ -2109,6 +2356,7 @@ int main() {
     testLayout();
     frames(3);
     testEveryMod();
+    testVisual();
     testLock();
     testPredictions();
     testRate();

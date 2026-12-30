@@ -44,7 +44,7 @@ bool button(char const* name, ImVec2 size, ImVec4 base, char const* id) {
 
 bool tab(char const* name, bool open) {
     auto* d = ImGui::GetWindowDrawList();
-    ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, 40};
+    ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, 38};
     bool clicked = ImGui::InvisibleButton("tab", size), over = ImGui::IsItemHovered();
     ImVec2 b{a.x + size.x, a.y + size.y};
     if (open) gradient(d, a, b, look.on, blend(look.on, kBlack, 0.4f), 13);

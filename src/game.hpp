@@ -26,7 +26,9 @@ MethodInfo const* updateMethod();  // GTPlayer.LateUpdate, called once per frame
 // only the mods that need it are unavailable.
 enum class Need {
     None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
-    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic, Panel
+    Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic, Panel,
+    Models, Body, Voice, Hide, Snow, Leaves, SkyColor, Ambience, Cosmetics,
+    MapZones, Wind, Nickname, Gravity, Clock, Ping
 };
 bool has(Need n);
 
@@ -101,6 +103,24 @@ float displayRate();
 std::vector<float> displayRates();
 void setDisplayRate(float hz);
 void setVolume(float v);
+// These look for parts of the map you're in, so call them again now and then while they're on.
+void setSnow(bool on);
+void hideLeaves(bool on);
+void setAmbience(bool on);
+void hideCosmetics(bool on);  // the ones on your own head
+void setSkyColor(std::optional<Color> c);  // empty = the game's own sky
+void hideMonkey(bool on);     // your own body, for you
+float voice();                // how loud you're talking
+Color monkeyColor();
+// Your own name, how hard you fall, how fast time goes and how long a message to the server takes
+std::string nickname();
+float worldGravity();
+float timeScale();
+int ping();
+// Boxes in the map that do something when you go into them
+struct Zone { Pose pose; Vec3 size; };
+enum class ZoneKind { Map, Network, Wind };
+std::vector<Zone> zones(ZoneKind kind);
 void playClick(int sound, float volume);
 // One of the game's own sounds, from your hand. Only you hear it.
 void playGameSound(int id, bool left, float volume);
@@ -156,5 +176,35 @@ public:
 private:
     il2cpp::Ref object_, transform_, mesh_, at_, uv_, color_, triangles_;
 };
+
+// ---- Smooth shapes ----
+struct Picture { int width, height; std::vector<unsigned char> pixels; };  // 4 bytes each, first row at the bottom
+// Parts of your monkey. World means it isn't attached to anything.
+enum class Bone { World, Torso, LeftUpperArm, LeftForearm, LeftHand, RightUpperArm, RightForearm, RightHand };
+std::optional<Pose> bone(Bone b);
+float monkeySize();  // 1 unless the game made you bigger or smaller
+
+// A shape made of triangles that only you see. Solid ones hide what's behind them, and glowing ones are see-through.
+class Model {
+public:
+    enum Look { Solid, Glow };
+    // The picture must stay where it is, because it's shared by every model that uses it.
+    bool create(Look look, Picture const& picture, PanelMesh const& mesh);
+    bool alive() const;
+    void destroy();
+    void setMesh(PanelMesh const& mesh);
+    void setPoints(std::vector<Vec3> const& at);  // as many as before
+    void setUv(std::vector<Vec2> const& uv);
+    bool attach(Bone b);                // it then moves with that part of your monkey
+    void setPose(Pose p, Vec3 size);    // compared to what it is attached to
+    void setColor(Color c);
+
+private:
+    il2cpp::Ref object_, transform_, material_, mesh_, at_, uv_, color_, triangles_;
+};
+
+
+// Runs `posed` every frame just after everyone's arms and body are bent. False if that isn't possible.
+bool whenPosed(void (*posed)());
 
 }  // namespace game

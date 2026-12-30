@@ -56,6 +56,7 @@ Il2CppObject* newObject(Il2CppClass* c);
 Il2CppObject* newString(std::string const& s);
 std::string toString(Il2CppObject* str);
 Il2CppObject* typeObject(Il2CppClass* c);
+Il2CppClass* classOf(Il2CppObject* o);
 
 template <class T>
 std::optional<T> unbox(Result r) {
