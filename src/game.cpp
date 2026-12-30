@@ -70,6 +70,10 @@ F rigColor, cosmeticsField, rigCamera, rigBodyRenderer, voiceField, ambienceSour
 C bendClass, voiceClass, ambienceClass;
 bool monkeyHidden = false;
 // For other menu users
+// Projectiles
+C shotClass, catchClass;
+F poolsInstance, shotKnock;
+M goGetTag, poolThere, poolTake, shotLaunch;
 M rigPerson, netRef, photonActor;
 C punPlayer;
 M photonMe, photonRoom, roomPlayer, playerNotes, playerSetNotes, tableCtor, tableGet, tableSet;
@@ -427,6 +431,16 @@ bool init() {
     auto* photon = findClass("PhotonUnityNetworking", "Photon.Pun", "PhotonNetwork");
     photonName = findMethod(photon, "get_NickName");
     photonPing = findMethod(photon, "GetPing");
+    shotClass = findClass(kGame, "", "SlingshotProjectile");
+    catchClass = findClass(kGame, "", "CatchableProjectile");
+    if (auto* pools = findClass(kGame, "", "ObjectPools")) {
+        poolsInstance = findField(pools, "instance");
+        poolThere = findMethod(pools, "DoesPoolExist", {"UnityEngine.GameObject"});
+        poolTake = findMethod(pools, "Instantiate", {"UnityEngine.GameObject", V3, Q, BOOL});
+    }
+    shotKnock = findField(shotClass, "aoeKnockbackConfig");
+    goGetTag = findMethod(goClass, "get_tag");
+    shotLaunch = findMethod(shotClass, "Launch", {V3, V3, "NetPlayer", BOOL, BOOL, INT, FLT, BOOL, COL});
     // Sharing with other menu users. Each step has a second way, because versions of the game differ.
     using il2cpp::findClassAnywhere, il2cpp::findAnyMethod;
     if (!photon) photon = findClassAnywhere("PhotonUnityNetworking", "Photon.Pun", "PhotonNetwork");
@@ -520,6 +534,8 @@ bool has(Need n) {
         case Need::Gravity: return physicsGravity;
         case Need::Clock: return timeGetScale;
         case Need::Ping: return photonPing;
+        case Need::Projectiles: return shotClass && shotKnock && poolsInstance && poolThere && poolTake && goGetTag && objName && shotLaunch && componentGetObject && goGetActive &&
+                                       behaviourSetEnabled && (findAll1 || findAll2 || findAll3);
         case Need::Others: return !othersMissing();
         case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
@@ -1450,6 +1466,61 @@ std::string nickname() { return il2cpp::toString(call(photonName, nullptr)); }
 float worldGravity() { return get<Vec3>(physicsGravity, nullptr).value_or(Vec3{}).y; }
 float timeScale() { return get<float>(timeGetScale, nullptr).value_or(1); }
 int ping() { return get<int>(photonPing, nullptr).value_or(0); }
+
+// ---- Projectiles ----
+namespace {
+struct Kind { std::string id; il2cpp::Ref one; };  // one of each, to ask the game for more of the same
+std::vector<Kind> kinds;
+// A projectile that can be caught would tell the lobby about it, so that is off while it is the menu's
+struct Shot { il2cpp::Ref object, catcher; };
+std::vector<Shot> shots;
+std::string textOf(M m, Il2CppObject* o) { auto* s = call(m, o); return s ? il2cpp::toString(s) : ""; }
+}  // namespace
+std::vector<Projectile> projectiles() {
+    std::vector<Projectile> all;
+    auto* pools = has(Need::Projectiles) ? singleton(poolsInstance) : nullptr;
+    if (!pools) return all;
+    kinds.clear();
+    Items found(findAll(shotClass));
+    for (size_t i = 0; i < found.size(); i++) {
+        auto* go = isAlive(found[i]) ? call(componentGetObject, found[i]) : nullptr;
+        if (!go) continue;
+        auto id = textOf(goGetTag, go);  // the game tells its pools apart by this
+        if (id.empty() || std::any_of(kinds.begin(), kinds.end(), [&id](auto& k) { return k.id == id; })) continue;
+        if (!get<bool>(poolThere, pools, go).value_or(false)) continue;
+        kinds.push_back({id, il2cpp::Ref(go)});
+        all.push_back({id, textOf(objName, go)});
+    }
+    return all;
+}
+void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) {
+    auto* pools = has(Need::Projectiles) ? singleton(poolsInstance) : nullptr;
+    auto kind = std::find_if(kinds.begin(), kinds.end(), [&id](auto& k) { return k.id == id; });
+    if (!pools || kind == kinds.end() || !isAlive(kind->one.get()) || shots.size() >= 60) return;
+    if (!get<bool>(poolThere, pools, kind->one.get()).value_or(false)) return;
+    il2cpp::Ref go(call(poolTake, pools, kind->one.get(), at, Quat{}, true));
+    if (!isAlive(go.get())) return;
+    auto script = [&go](C type) {
+        auto* s = type ? call(goGetComponent, go.get(), il2cpp::typeObject(type)) : nullptr;
+        return isAlive(s) ? s : nullptr;
+    };
+    auto* shot = script(shotClass);
+    il2cpp::Ref catcher(script(catchClass));
+    if (catcher.get()) call(behaviourSetEnabled, catcher.get(), false);
+    Il2CppObject* nobody = nullptr;
+    // One that was a big snowball before can still have its blast, which others would be told about.
+    if (shot) il2cpp::emptyNullable(shot, shotKnock);
+    if (shot) call(shotLaunch, shot, at, vel, nobody, false, false, 0, monkeySize(), false, Color{1, 1, 1, 1});
+    shots.push_back({std::move(go), std::move(catcher)});
+}
+void tidyProjectiles() {
+    std::erase_if(shots, [](Shot& s) {
+        bool alive = isAlive(s.object.get());
+        if (alive && active(s.object.get())) return false;
+        if (alive && isAlive(s.catcher.get())) call(behaviourSetEnabled, s.catcher.get(), true);  // back in the pool
+        return true;
+    });
+}
 
 // ---- Other menu users ----
 namespace {

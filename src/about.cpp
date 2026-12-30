@@ -491,6 +491,13 @@ std::unordered_map<std::string_view, Text> const& texts() {
         {"Smooth Gun Pointer", {"The dot you aim with moves smoothly instead of shaking."}},
         {"Hide Enabled Mods List", {"Hides the list of mods that are on, at the top left of your view."}},
         {"Hide FPS", {"Hides the FPS number in the menu."}},
+        {"Projectile", {"Picks what the mods in this tab throw. It lists every projectile the game has loaded, and wearing or finding more throwables can add some.", "Press it for the next one. Use Previous Projectile and Skip 10 Projectiles to get around faster."}},
+        {"Previous Projectile", {"Goes back to the projectile before this one."}},
+        {"Skip 10 Projectiles", {"Moves on by 10 projectiles."}},
+        {"Random Projectile", {"Every throw is a random projectile."}},
+        {"Spam Projectile [A]", {"Drops 3 projectiles a second from your right hand. Only you see them.", "Pick one with Projectile, then hold A."}},
+        {"Projectile Launcher [RG]", {"Launches 3 projectiles a second where your right hand points. Only you see them.", "Pick one with Projectile, then hold right grip and point."}},
+        {"Projectile Gun [RG + RT]", {"Makes 3 projectiles a second where you point. Only you see them.", "Pick one with Projectile. Hold right grip to aim and pull the right trigger."}},
         {"Hide From Menu Users", {"Other HyperViper users in your lobby can't see your visual mods, your menu or what you press, or that you use it. You still see theirs."}},
     };
     return all;

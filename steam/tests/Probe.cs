@@ -8,6 +8,9 @@ public class Probe : Base
 {
     public enum Sky { None, Rain }
     public static Probe Instance; public float speed = 4;
+    struct Blast { public float a, b; public bool on; }
+    int left = 7, right = 8; Blast? blast = new Blast { a = 1, on = true };
+    public bool Blasted() { return blast.HasValue || left != 7 || right != 8; }
     public static void Make() { Instance = new Probe(); }
     public V3 Mix(V3 a, V3 b, float t) { return new V3 { x = (a.x + b.x) * t + 0.5f, y = (a.y + b.y) * t + 1, z = (a.z + b.z) * t + 1.5f }; }
     public bool Hit(out V3 at) { at = new V3 { x = 7, y = 8, z = 9 }; return true; }

@@ -48,6 +48,7 @@ Il2CppObject* newArray(Il2CppClass* element, size_t count);
 void* arrayData(Il2CppObject* array);
 size_t arrayLength(Il2CppObject* array);
 void writeField(Il2CppObject* obj, FieldInfo* f, void* value);
+void emptyNullable(Il2CppObject* obj, FieldInfo* f);  // its first byte is whether it has a value
 void readField(Il2CppObject* obj, FieldInfo* f, void* out);
 Il2CppObject* readStaticObject(FieldInfo* f);
 // Sends calls to a virtual or interface method of this class to `hook`. Returns the original code, or null.

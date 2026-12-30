@@ -1014,6 +1014,7 @@ bool beforeBend() {
 void modFrame(double now) {
     restoreMovement();
     restoreHands();
+    game::tidyProjectiles();
     static double last = -1;
     static game::Input was{};
     float dt = last < 0 ? 0.014f : std::clamp(static_cast<float>(now - last), 0.001f, 0.05f);

@@ -44,6 +44,7 @@ struct MonoVTable;
     X(object_unbox, void*, (Il2CppObject*))                                                    \
     X(runtime_invoke, Il2CppObject*, (MethodInfo const*, void*, void**, Il2CppObject**))       \
     X(field_get_value, void, (Il2CppObject*, FieldInfo*, void*))                               \
+    X(field_get_offset, uint32_t, (FieldInfo*))                                                      \
     X(field_set_value, void, (Il2CppObject*, FieldInfo*, void*))                               \
     X(field_get_parent, Il2CppClass*, (FieldInfo*))                                            \
     X(field_static_get_value, void, (MonoVTable*, FieldInfo*, void*))                          \
@@ -182,6 +183,7 @@ std::vector<float> readFloatArray(Il2CppObject* array) {
 }
 
 void writeField(Il2CppObject* obj, FieldInfo* f, void* value) { api.field_set_value(obj, f, value); }
+void emptyNullable(Il2CppObject* obj, FieldInfo* f) { *(reinterpret_cast<char*>(obj) + api.field_get_offset(f)) = 0; }
 void readField(Il2CppObject* obj, FieldInfo* f, void* out) { api.field_get_value(obj, f, out); }
 
 Il2CppObject* readStaticObject(FieldInfo* f) {

@@ -69,6 +69,10 @@ int main(int, char** argv) {
     writeField(o, f, &faster);
     readField(o, f, &faster);
     check("fields", speed == 4 && faster == 9);
+    auto* blasted = findMethod(c, "Blasted");
+    bool had = unbox<bool>(call(blasted, o)).value_or(false);
+    emptyNullable(o, findField(c, "blast"));
+    check("a value that can be missing, emptied", had && !unbox<bool>(call(blasted, o)).value_or(true));
     int16_t samples[]{0, 16384, -32768};
     auto back = readFloatArray(newFloatArray(samples, 3));
     check("sound samples", back.size() == 3 && back[1] == 0.5f && back[2] == -1);

@@ -15,6 +15,7 @@
 #include "log.hpp"
 #include "menu_state.hpp"
 #include "others.hpp"
+#include "projectiles.hpp"
 #include "rig.hpp"
 #include "sound.hpp"
 #include "visual.hpp"
@@ -1040,6 +1041,7 @@ std::vector<Category> build() {
         action("Clear Drawing", Need::None, [](Frame&) { drawing.clear(); }),
     }});
 
+    all.push_back(projectileCategory());
     all.push_back({"Effects", {
         effect<Effects::LeftTrail>(), effect<Effects::RightTrail>(),
         flag<&rainbowTrails>("Rainbow Trails"),
@@ -1208,6 +1210,7 @@ void endGuard() {
 }
 
 constexpr char const* kBotCode = "Bot Pairing Code";
+constexpr char const* kPicked = "Picked Projectile";
 void save() {
     if (savePath.empty()) return;
     std::string temp = savePath + ".new";
@@ -1219,6 +1222,7 @@ void save() {
                 if (m.kind == Mod::Toggle && m.enabled) out << m.name << "\ton\n";
             }
         if (!bot::code().empty()) out << kBotCode << '\t' << bot::code() << '\n';
+        if (!pickedProjectile().empty()) out << kPicked << '\t' << pickedProjectile() << '\n';
         if (!out.flush()) { LOGE("couldn't save settings"); return; }
     }
     // Replaced in one step, so closing the game midway can't leave half a file.
@@ -1388,6 +1392,7 @@ void loadMods(std::string const& path, std::string const& oldPath) {
         if (tab == line.npos) continue;
         std::string name = line.substr(0, tab), value = line.substr(tab + 1);
         if (name == kBotCode) bot::setCode(value);
+        if (name == kPicked) pickProjectile(value);
         if (renamed && name == "Theme") continue;  // start on the new main theme
         for (auto& c : categories())
             for (auto& m : c.mods) {

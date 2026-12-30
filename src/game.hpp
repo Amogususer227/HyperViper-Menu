@@ -28,7 +28,7 @@ enum class Need {
     None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
     Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic, Panel,
     Models, Body, Voice, Hide, Snow, Leaves, SkyColor, Ambience, Cosmetics,
-    MapZones, Wind, Nickname, Gravity, Clock, Ping, Others
+    MapZones, Wind, Nickname, Gravity, Clock, Ping, Others, Projectiles
 };
 bool has(Need n);
 
@@ -220,6 +220,14 @@ private:
 
 // Runs `posed` every frame just after everyone's arms and body are bent. False if that isn't possible.
 bool whenPosed(void (*posed)());
+
+// ---- Projectiles ----
+// The throwables that the game has loaded, each once
+struct Projectile { std::string id, name; };
+std::vector<Projectile> projectiles();
+// Nobody is its owner. So only you see it, and it can't count as a hit on anyone.
+void launchProjectile(std::string const& id, Vec3 at, Vec3 vel);
+void tidyProjectiles();  // every frame, in any lobby
 
 // ---- Other menu users ----
 // A short note that everyone in your lobby can read, stored with your player by the game's own network system.

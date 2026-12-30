@@ -41,6 +41,7 @@ struct Il2CppType;
     X(runtime_invoke, Il2CppObject*, (MethodInfo const*, void*, void**, Il2CppObject**))       \
     X(runtime_class_init, void, (Il2CppClass*))                                                \
     X(field_get_value, void, (Il2CppObject*, FieldInfo*, void*))                               \
+    X(field_get_offset, size_t, (FieldInfo*))                                                      \
     X(field_set_value, void, (Il2CppObject*, FieldInfo*, void*))                               \
     X(array_new, Il2CppObject*, (Il2CppClass*, uintptr_t))                                     \
     X(array_length, uint32_t, (Il2CppObject*))                                                 \
@@ -186,6 +187,7 @@ std::vector<float> readFloatArray(Il2CppObject* array) {
 }
 
 void writeField(Il2CppObject* obj, FieldInfo* f, void* value) { api.field_set_value(obj, f, value); }
+void emptyNullable(Il2CppObject* obj, FieldInfo* f) { *(reinterpret_cast<char*>(obj) + api.field_get_offset(f)) = 0; }
 void readField(Il2CppObject* obj, FieldInfo* f, void* out) { api.field_get_value(obj, f, out); }
 
 Il2CppObject* readStaticObject(FieldInfo* f) {

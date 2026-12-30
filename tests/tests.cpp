@@ -19,6 +19,7 @@
 #include "models.hpp"
 #include "mods.hpp"
 #include "others.hpp"
+#include "projectiles.hpp"
 #include "vtable.hpp"
 #ifdef HV_STEAM
 #include "steam.hpp"
@@ -87,6 +88,9 @@ float voice = 0.05f;
 struct Player { std::string note; game::Body body; std::array<Pose, 7> bones; float voice = 0; bool bodyHidden = false; };
 std::map<int, Player> players;
 std::string note;
+std::vector<game::Projectile> throwables{{"SnowballProjectile", "SnowballProjectile(Clone)"}, {"WaterBalloon", "WaterBalloonProjectile"}, {"Rock", "LavaRockProjectile"}, {"Rock2", "LavaRock_Projectile"}};
+struct Shot { std::string id; Vec3 at, vel; };
+std::vector<Shot> thrown;
 int sent = 0;           // messages to the game's server
 bool stuck = false;     // it doesn't take the note away
 void (*posed)() = nullptr;
@@ -112,6 +116,9 @@ std::vector<Note> notes() {
     return all;
 }
 Color monkeyColor(int who) { if (who != kMe) return {0.1f, 0.9f, 0.2f, 1}; return {0.75f, 0.42f, 0.25f, 1}; }
+std::vector<Projectile> projectiles() { return sim::throwables; }
+void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) { sim::thrown.push_back({id, at, vel}); sim::changes++; }
+void tidyProjectiles() {}
 char const* othersMissing() { return sim::missing.contains(Need::Others) ? "PostTick" : nullptr; }
 std::string othersDetails() { return othersMissing() ? "Player has get_Other" : ""; }
 int othersAround() { return static_cast<int>(sim::players.size()); }
@@ -437,7 +444,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 432 + kExtra);  // README.md says how many
+    CHECK(total == 439 + kExtra);  // README.md says how many
 }
 
 static void enableAll() {
@@ -2853,6 +2860,74 @@ static bool says(Vec3 at, std::string const& text) {
     for (auto* o : live) if (o->isText && o->visible && o->text == text && length(o->pose.pos - (at + Vec3{0, 1.4f, 0})) < 1.5f) return true;
     return false;
 }
+static void testProjectiles() {
+    CHECK(projectileName("SnowballProjectile(Clone)") == "Snowball" && projectileName("LMSnowball_Projectile Variant") == "LM Snowball" && projectileName("waterBalloon2") == "Water Balloon2" && projectileName("Projectile") == "Projectile");
+    clean();
+    auto& pick = modNamed("Projectile");
+    auto seconds = [](double s) { frames(int(s * 72)); };
+    now += 100;
+    sim::in = {}, sim::vel = {};
+    pickProjectile("");
+    click("Projectile");
+    CHECK(pick.label() == "Projectile: Lava Rock (1/4)");
+    click("Projectile");
+    CHECK(pick.label() == "Projectile: Lava Rock 2 (2/4)");
+    click("Previous Projectile"), click("Previous Projectile");
+    CHECK(pick.label() == "Projectile: Water Balloon (4/4)");
+    click("Skip 10 Projectiles");
+    CHECK(pick.label() == "Projectile: Lava Rock 2 (2/4)");
+    click("Projectile");
+    CHECK(pickedProjectile() == "SnowballProjectile");
+
+    // Three a second, and only while the button is held
+    sim::right = {{0.3f, 1.5f, 0.4f}, euler(-90, 0, 0)};
+    auto during = [&](char const* name, game::Input in) {
+        sim::thrown.clear(), sim::in = {};
+        click(name);
+        seconds(1);
+        CHECK(sim::thrown.empty());
+        sim::in = in;
+        seconds(4);
+        CHECK(sim::thrown.size() >= 12 && sim::thrown.size() <= 13);
+        for (auto& s : sim::thrown) CHECK(s.id == "SnowballProjectile");
+        sim::in = {};
+        size_t n = sim::thrown.size();
+        seconds(1);
+        CHECK(sim::thrown.size() == n);
+        click(name);
+        return sim::thrown[1];
+    };
+    auto drop = during("Spam Projectile [A]", {.a = true});
+    CHECK(length(drop.vel) < 0.01f && drop.at.y < sim::right.pos.y && length(drop.at - sim::right.pos) < 0.3f);
+    auto shot = during("Projectile Launcher [RG]", {.rightGrab = true});
+    CHECK(length(shot.vel - pointing(sim::right) * 20) < 0.01f && length(shot.at - sim::right.pos) < 0.3f);
+    sim::right.rot = {};  // points at the floor
+    size_t before = live.size();
+    auto spawned = during("Projectile Gun [RG + RT]", {.rightGrab = true, .rightTrigger = 1});
+    CHECK(length(spawned.vel) < 0.01f && live.size() == before);
+
+    // None loaded, a pick that isn't loaded, and a random one
+    click("Random Projectile"), click("Projectile Launcher [RG]");
+    sim::thrown.clear(), sim::in.rightGrab = true;
+    seconds(20);
+    std::set<std::string> kinds;
+    for (auto& s : sim::thrown) kinds.insert(s.id);
+    CHECK(kinds.size() == 4);
+    click("Random Projectile");
+    auto all = std::exchange(sim::throwables, {});
+    seconds(35), sim::thrown.clear(), seconds(3);
+    CHECK(sim::thrown.empty() && pick.label() == "Projectile: None loaded yet" && pickedProjectile() == "SnowballProjectile");
+    click("Projectile");
+    sim::throwables = all;
+    seconds(3);
+    CHECK(!sim::thrown.empty() && sim::thrown.back().id == "SnowballProjectile");
+    // Not in a public lobby
+    sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
+    frames(3), sim::thrown.clear(), seconds(2);
+    CHECK(sim::thrown.empty());
+    clean();
+    sim::right = {{5, 5, 5}, {}};
+}
 static void testOthers() {
     // Every name has its own number
     std::set<unsigned> codes{codeOf(kMainMenu), codeOf(kEnabledList), codeOf(kSearchPage), codeOf(kCodePage)};
@@ -3114,6 +3189,7 @@ int main() {
     testAbout();
     testMenuSettings();
     testLegs();
+    testProjectiles();
     testOthers();
     testBot();
 #ifdef HV_STEAM
