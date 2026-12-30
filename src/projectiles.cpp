@@ -65,6 +65,11 @@ int place() {
     for (size_t i = 0; i < all.size(); i++) if (all[i].id == picked) return static_cast<int>(i);
     return -1;
 }
+char const* seenByOthers() {
+    static std::string words;
+    words = game::lobbySees();
+    return words.c_str();
+}
 char const* pickedName() {
     static std::string words;
     int at = place();
@@ -154,8 +159,11 @@ void showFiring(int who, Firing const& how, game::Body const& body, double now) 
 Category projectileCategory() {
     Mod current = button("Projectile", step<1>);
     current.note = pickedName;
+    Mod seen = button("Others See", [](Frame& f) { lookedAt = -100, look(f.time, true); });
+    seen.note = seenByOthers;
     return {"Projectiles", {
         current,
+        seen,
         button("Previous Projectile", step<-1>),
         button("Skip 10 Projectiles", step<10>),
         {"Random Projectile", Mod::Toggle, Need::Projectiles, nullptr, [] { anyone = true; }, [] { anyone = false; }, 0, nullptr, {}, false},

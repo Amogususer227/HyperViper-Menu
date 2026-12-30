@@ -73,7 +73,8 @@ bool monkeyHidden = false;
 // Projectiles
 C shotClass, catchClass, throwClass, growingClass;
 F poolsInstance, shotKnock, dockField, rightThrows, throwPrefab, throwIndex;
-M getHeld, setHeld, trackShot, sendShot, itemOfThrow, itemAllowed;
+M getHeld, setHeld, trackShot, sendShot, itemOfThrow, itemOfGround, itemAllowed, loadItem;
+F itemsField;
 M goGetTag, poolThere, poolTake, poolPut, shotLaunch;
 M rigPerson, netRef, photonActor;
 C punPlayer;
@@ -450,6 +451,9 @@ bool init() {
     setHeld = findMethod(rigClass, "set_RightThrowableProjectileIndex", {INT});
     itemAllowed = findMethod(rigClass, "IsItemAllowed", {"System.String"});
     itemOfThrow = il2cpp::findAnyMethod(findClass(kGame, "", "CosmeticsV2Spawner_Dirty"), "GetPlayfabIdFromThrowableIndex", 3);
+    itemOfGround = il2cpp::findAnyMethod(findClass(kGame, "", "CosmeticsV2Spawner_Dirty"), "GetThrowableIDFromMaterialIndex", 3);
+    loadItem = findMethod(findClass(kGame, "GorillaNetworking", "CosmeticItemRegistry"), "Cosmetic", {"System.String"});
+    itemsField = findField(rigClass, "cosmeticsObjectRegistry");
     trackShot = il2cpp::findAnyMethod(findClass(kGame, "", "ProjectileTracker"), "AddAndIncrementLocalProjectile", 4);
     sendShot = il2cpp::findAnyMethod(findClass(kGame, "", "RoomSystem"), "SendLaunchProjectile", 9);
     shotKnock = findField(shotClass, "aoeKnockbackConfig");
@@ -1490,22 +1494,84 @@ struct Shot { il2cpp::Ref object, catcher; };
 std::vector<Shot> shots;
 constexpr size_t kMostShots = 120;
 std::string textOf(M m, Il2CppObject* o) { auto* s = call(m, o); return s ? il2cpp::toString(s) : ""; }
+// ---- What the lobby can be shown ----
+// The game counts everything you can throw by hand as a cosmetic, snowballs too, and only loads one when you first pick
+// it up. So load them here. Those that you can pick up from the ground are free, and the others have to be yours.
+struct Throwable { std::string id; int index; Il2CppObject* prefab; };
+constexpr int kMostKinds = 500;
+std::vector<std::pair<int, il2cpp::Ref>> allowed;  // the number that the lobby is told, and the item
+size_t loading = 0;                                // how many of those were asked for
+int loadPause = 0;
+char const* cantShow() {
+    if (!throwClass || !throwPrefab || !throwIndex) return "SnowballThrowable";
+    if (!dockField || !rightThrows) return "BodyDockPositions";
+    if (!getHeld || !setHeld) return "RightThrowableProjectileIndex";
+    if (!itemOfThrow || !itemOfGround) return "CosmeticsV2Spawner";
+    if (!itemAllowed) return "IsItemAllowed";
+    if (!loadItem || !itemsField) return "CosmeticItemRegistry";
+    if (!trackShot) return "ProjectileTracker";
+    return sendShot ? nullptr : "SendLaunchProjectile";
+}
+Il2CppObject* itemAt(M m, int i) {
+    bool left = false;
+    Il2CppObject* item = nullptr;
+    void* args[]{&left, &i, &item};
+    auto* found = il2cpp::invoke(m, nullptr, args).value;
+    return found && *static_cast<bool*>(il2cpp::unboxRaw(found)) ? item : nullptr;
+}
+void findAllowed(Il2CppObject* r) {
+    std::vector<std::string> ground;
+    for (int i = 0; i < kMostKinds; i++) if (auto* item = itemAt(itemOfGround, i)) ground.push_back(il2cpp::toString(item));
+    for (int i = 0; i < kMostKinds; i++) {
+        auto* item = itemAt(itemOfThrow, i);
+        if (!item || std::any_of(allowed.begin(), allowed.end(), [i](auto& a) { return a.first == i; })) continue;
+        bool free = std::find(ground.begin(), ground.end(), il2cpp::toString(item)) != ground.end();
+        if (free || get<bool>(itemAllowed, r, item).value_or(false)) allowed.emplace_back(i, il2cpp::Ref(item));
+    }
+}
+void loadNext() {  // one at a time, so the game doesn't stutter
+    if (loading >= allowed.size() || --loadPause > 0) return;
+    loadPause = 10;
+    auto* r = singleton(localRig);
+    if (auto* items = r ? field<Il2CppObject*>(r, itemsField) : nullptr) call(loadItem, items, allowed[loading++].second.get());
+}
+Il2CppObject* inHand(Il2CppObject* r, int index) {  // the one that the game has ready for your right hand
+    Items things(field<Il2CppObject*>(field<Il2CppObject*>(r, dockField), rightThrows));
+    auto* go = index >= 0 && static_cast<size_t>(index) < things.size() ? things[static_cast<size_t>(index)] : nullptr;
+    return isAlive(go) ? go : nullptr;
+}
+std::vector<Throwable> throwables() {  // those that are loaded
+    std::vector<Throwable> all;
+    auto* r = cantShow() ? nullptr : singleton(localRig);
+    if (!r) return all;
+    if (allowed.empty()) findAllowed(r);
+    for (auto& [index, item] : allowed) {
+        auto* go = inHand(r, index);
+        auto* s = go ? call(goGetComponent, go, il2cpp::typeObject(throwClass)) : nullptr;
+        if (!isAlive(s) || il2cpp::classOf(s) == growingClass) continue;  // those are shared in another way
+        auto* prefab = field<Il2CppObject*>(s, throwPrefab);
+        if (isAlive(prefab)) all.push_back({textOf(goGetTag, prefab), index, prefab});
+    }
+    return all;
+}
 }  // namespace
 std::vector<Projectile> projectiles() {
     std::vector<Projectile> all;
     auto* pools = has(Need::Projectiles) ? singleton(poolsInstance) : nullptr;
     if (!pools) return all;
     kinds.clear();
-    Items found(findAll(shotClass));
-    for (size_t i = 0; i < found.size(); i++) {
-        auto* go = isAlive(found[i]) ? call(componentGetObject, found[i]) : nullptr;
-        if (!go) continue;
+    auto add = [&](Il2CppObject* go) {
         auto id = textOf(goGetTag, go);  // the game tells its pools apart by this
-        if (id.empty() || std::any_of(kinds.begin(), kinds.end(), [&id](auto& k) { return k.id == id; })) continue;
-        if (!get<bool>(poolThere, pools, go).value_or(false)) continue;
+        if (id.empty() || std::any_of(kinds.begin(), kinds.end(), [&id](auto& k) { return k.id == id; })) return;
+        if (!get<bool>(poolThere, pools, go).value_or(false)) return;
         kinds.push_back({id, il2cpp::Ref(go)});
         all.push_back({id, textOf(objName, go)});
-    }
+    };
+    Items found(findAll(shotClass));
+    for (size_t i = 0; i < found.size(); i++)
+        if (auto* go = isAlive(found[i]) ? call(componentGetObject, found[i]) : nullptr) add(go);
+    if (auto* r = cantShow() ? nullptr : singleton(localRig)) findAllowed(r);  // new ones can have come
+    for (auto& t : throwables()) add(t.prefab);
     return all;
 }
 void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) {
@@ -1535,52 +1601,49 @@ void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) {
     shots.push_back({std::move(go), std::move(catcher)});
 }
 namespace {
-struct Throwable { std::string id; int index; };
-std::vector<Throwable> throwables() {  // that your right hand can throw, and that are free or yours
-    std::vector<Throwable> all;
-    auto* r = singleton(localRig);
-    if (!r || !throwClass || !throwPrefab || !throwIndex || !dockField || !rightThrows || !getHeld || !setHeld || !itemAllowed || !itemOfThrow || !trackShot || !sendShot) return all;
-    Items things(field<Il2CppObject*>(field<Il2CppObject*>(r, dockField), rightThrows));
-    for (size_t i = 0; i < things.size(); i++) {
-        auto* s = isAlive(things[i]) ? call(goGetComponent, things[i], il2cpp::typeObject(throwClass)) : nullptr;
-        if (!isAlive(s) || il2cpp::classOf(s) == growingClass) continue;  // those are shared in another way
-        auto* prefab = field<Il2CppObject*>(s, throwPrefab);
-        int index = field<int>(s, throwIndex, -1);
-        if (!isAlive(prefab) || index < 0) continue;
-        bool left = false;
-        Il2CppObject* item = nullptr;
-        void* args[]{&left, &index, &item};
-        auto* answer = il2cpp::invoke(itemOfThrow, nullptr, args).value;
-        if (!answer) continue;
-        if (*static_cast<bool*>(il2cpp::unboxRaw(answer)) && (!item || !get<bool>(itemAllowed, r, item).value_or(false))) continue;
-        all.push_back({textOf(goGetTag, prefab), index});
-    }
-    return all;
-}
-int held = -1, heldFrames = 0, heldLeft = 0;
+int held = -1, heldFrames = 0, heldLeft = 0, lookPause = 0, sentThrows = 0;
+bool handFull = false;
+std::string heldId, wantedId;
 constexpr int kHeard = 30;  // frames. The game shares what you hold about ten times a second.
 void letGo() {
     auto* r = held >= 0 ? singleton(localRig) : nullptr;
-    if (r && get<int>(getHeld, r).value_or(-1) == held) call(setHeld, r, -1);
-    held = -1, heldFrames = 0;
+    if (r && get<int>(getHeld, r).value_or(-1) == held) {
+        call(setHeld, r, -1);
+        // The game can have put it in your hand too
+        if (auto* go = inHand(r, held); go && active(go)) call(goSetActive, go, false);
+    }
+    held = -1, heldFrames = 0, heldId.clear();
 }
 }  // namespace
 void holdProjectile(std::string const& id) {
-    static std::string last;
-    auto* r = has(Need::Projectiles) ? singleton(localRig) : nullptr;
+    auto* r = has(Need::Projectiles) && !cantShow() ? singleton(localRig) : nullptr;
     if (!r) return;
     heldLeft = 60;
-    if (held >= 0 && id == last && get<int>(getHeld, r).value_or(-1) == held) return;
-    if (held < 0 && heldFrames < 0) { heldFrames++; return; }  // nothing to throw: don't look every frame
+    int now = get<int>(getHeld, r).value_or(-1);
+    handFull = now >= 0 && now != held;  // you really hold something
+    if (handFull) { held = -1, heldFrames = 0, heldId.clear(); return; }
+    if (held >= 0 && now != held) call(setHeld, r, held), heldFrames = 0;
+    // Look for it when you pick another, and now and then while it isn't loaded
+    if (held >= 0 && id == heldId) return;
+    if (id == wantedId && --lookPause > 0) return;
+    wantedId = id, lookPause = 40;
     auto all = throwables();
-    int now = all.empty() ? -1 : get<int>(getHeld, r).value_or(-1);
-    if (all.empty() || (now >= 0 && now != held)) { held = -1, heldFrames = -60; return; }  // or you really hold something
     auto at = std::find_if(all.begin(), all.end(), [&id](auto& t) { return t.id == id; });
-    last = id;
-    int index = (at == all.end() ? all.front() : *at).index;
-    if (index != now) heldFrames = 0;
-    held = index;
-    call(setHeld, r, index);
+    if (at == all.end()) at = std::find_if(all.begin(), all.end(), [](auto& t) { return t.id.find("nowball") != std::string::npos; });
+    if (at == all.end()) at = all.begin();
+    if (at == all.end() || at->index == held) return;
+    held = at->index, heldFrames = 0, heldId = at->id;
+    call(setHeld, r, held);
+}
+std::string lobbySees() {
+    if (auto* gone = cantShow()) return std::string("Can't find ") + gone;
+    if (handFull && heldLeft > 0) return "Your right hand is full";
+    if (allowed.empty()) return "Nothing yet";
+    if (held >= 0) return heldId + ", " + std::to_string(sentThrows) + " thrown";
+    static size_t ready = 0;
+    static int wait = 0;
+    if (--wait < 0) wait = 30, ready = throwables().size();
+    return std::to_string(ready) + " of " + std::to_string(allowed.size()) + " loaded";
 }
 bool throwForEveryone(Vec3 at, Vec3 vel) {
     if (held < 0 || heldFrames < kHeard || shots.empty() || !isAlive(shots.back().object.get())) return false;
@@ -1590,9 +1653,11 @@ bool throwForEveryone(Vec3 at, Vec3 vel) {
     constexpr int kRightHand = 2;
     uint8_t white = 255;
     call(sendShot, nullptr, at, vel, kRightHand, *number, false, white, white, white, white);
+    sentThrows++;
     return true;
 }
 void tidyProjectiles() {
+    loadNext();
     if (held >= 0) heldFrames++;
     if (heldLeft > 0 && --heldLeft == 0) letGo();
     std::erase_if(shots, [](Shot& s) {

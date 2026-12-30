@@ -231,6 +231,7 @@ void launchProjectile(std::string const& id, Vec3 at, Vec3 vel);
 // They see what your right hand holds, so say what that is every frame first. If the lobby can't be shown that
 // one, because it is a cosmetic that isn't yours or can't be thrown by hand, it is another one.
 void holdProjectile(std::string const& id);
+std::string lobbySees();  // what the others are shown, or why it is nothing
 bool throwForEveryone(Vec3 at, Vec3 vel);  // false while the lobby hasn't heard what you hold. Goes with the last launchProjectile.
 void tidyProjectiles();  // every frame, in any lobby
 

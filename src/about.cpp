@@ -492,6 +492,7 @@ std::unordered_map<std::string_view, Text> const& texts() {
         {"Hide Enabled Mods List", {"Hides the list of mods that are on, at the top left of your view."}},
         {"Hide FPS", {"Hides the FPS number in the menu."}},
         {"Projectile", {"Picks what the mods in this tab throw. It lists every projectile the game has loaded, and wearing or finding more throwables can add some.", "Press it for the next one. Use Previous Projectile and Skip 10 Projectiles to get around faster."}},
+        {"Others See", {"Shows what the others in the lobby see you throw, and how many were sent. Cosmetics that aren't yours are shown as a snowball.", "It updates by itself. Press it to look again."}},
         {"Previous Projectile", {"Goes back to the projectile before this one."}},
         {"Skip 10 Projectiles", {"Moves on by 10 projectiles."}},
         {"Random Projectile", {"Every throw is a random projectile."}},

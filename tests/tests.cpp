@@ -120,6 +120,7 @@ std::vector<Note> notes() {
 Color monkeyColor(int who) { if (who != kMe) return {0.1f, 0.9f, 0.2f, 1}; return {0.75f, 0.42f, 0.25f, 1}; }
 std::vector<Projectile> projectiles() { return sim::throwables; }
 void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) { sim::thrown.push_back({id, at, vel}); sim::changes++; }
+std::string lobbySees() { return sim::holds; }
 void holdProjectile(std::string const& id) { sim::holds = id; }
 bool throwForEveryone(Vec3 at, Vec3 vel) { if (sim::deaf) return false; sim::lobbyThrows.push_back({sim::holds, at, vel}); return true; }
 void tidyProjectiles() {}
@@ -448,7 +449,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 439 + kExtra);  // README.md says how many
+    CHECK(total == 440 + kExtra);  // README.md says how many
 }
 
 static void enableAll() {
