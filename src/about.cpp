@@ -491,7 +491,7 @@ std::unordered_map<std::string_view, Text> const& texts() {
         {"Smooth Gun Pointer", {"The dot you aim with moves smoothly instead of shaking."}},
         {"Hide Enabled Mods List", {"Hides the list of mods that are on, at the top left of your view."}},
         {"Hide FPS", {"Hides the FPS number in the menu."}},
-        {"Hide From Menu Users", {"Other HyperViper users in your lobby can't see your visual mods, your menu or what you press. You still see theirs."}},
+        {"Hide From Menu Users", {"Other HyperViper users in your lobby can't see your visual mods, your menu or what you press, or that you use it. You still see theirs."}},
     };
     return all;
 }

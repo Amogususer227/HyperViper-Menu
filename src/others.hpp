@@ -35,6 +35,7 @@ std::string writeNote(Visuals const& v, MenuNote const& m);
 bool readNote(std::string_view text, Visuals& v, MenuNote& m);  // false if it isn't right in every detail
 
 extern bool hideFromOthers;
+std::string othersStatus();  // how many others here have the menu, or why that isn't known. Empty outside a lobby.
 // Every frame in a lobby where mods are allowed. `yours` is only asked for when it's time to share.
 void othersFrame(Frame const& f, MenuNote (*yours)(Frame const&));
 // Every other frame. Takes your note away and everything of theirs.

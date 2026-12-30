@@ -112,6 +112,7 @@ std::vector<Note> notes() {
     return all;
 }
 Color monkeyColor(int who) { if (who != kMe) return {0.1f, 0.9f, 0.2f, 1}; return {0.75f, 0.42f, 0.25f, 1}; }
+int othersAround() { return static_cast<int>(sim::players.size()); }
 std::string nickname() { return "MONKE"; }
 float worldGravity() { return -9.81f; }
 float timeScale() { return sim::timeScale; }
@@ -2894,7 +2895,36 @@ static void testOthers() {
     size_t before = live.size();
     int sent = sim::sent;
     seconds(5);
-    CHECK(sim::note.empty() && sim::sent == sent);  // nothing on, nothing to say
+    CHECK(!hideFromOthers && !modNamed("Hide From Menu Users").enabled);  // sharing is on from the start
+    // With nothing on, only that you use the menu, and only once
+    std::string const idle = sim::note;
+    CHECK(readNote(idle, v2, m2) && v2.on == 0 && m2.where == MenuNote::Closed && sim::sent == sent);
+
+    // The count of menu users
+    CHECK(othersStatus() == "HyperViper users: 0 of 0");
+    sim::players[1].note = idle, sim::players[2].note = "", sim::players[3].note = "2;new";
+    seconds(0.5);
+    CHECK(othersStatus() == "HyperViper users: 1 of 3, 1 on another build");
+    sim::in.y = true;
+    seconds(1);
+    bool counted = false;
+    for (auto* o : live) counted = counted || (o->isText && o->text.find("HyperViper users: 1 of 3") != std::string::npos);
+    CHECK(counted);
+    dump("menu-count.tsv");
+    sim::in.y = false;
+    click("Hide From Menu Users");
+    seconds(1.5);
+    CHECK(sim::note.empty() && othersStatus().find("you're hidden") != std::string::npos);
+    click("Hide From Menu Users");
+    seconds(1);
+    sim::stuck = true, sim::note = "";  // the server doesn't take it
+    seconds(5);
+    CHECK(othersStatus().find("yours isn't arriving") != std::string::npos);
+    sim::stuck = false;
+    seconds(7);
+    CHECK(sim::note == idle && othersStatus() == "HyperViper users: 1 of 3, 1 on another build");
+    sim::players.clear();
+    seconds(0.5);
 
     // The menu: page, rows and what is pressed
     Vec3 there{0, 0, 3};
@@ -2950,7 +2980,7 @@ static void testOthers() {
     clean();
     for (auto& c : categories()) for (auto& mod : c.mods) if (mod.enabled) click(mod.name.c_str());
     seconds(1);
-    CHECK(sim::note.empty());
+    CHECK(sim::note == idle);
 
     // Every visual mod, on someone else's monkey
     menuSettings = {};
@@ -2963,11 +2993,11 @@ static void testOthers() {
                 click(mod.name.c_str());
                 seconds(0.6);
                 std::string note = sim::note;
-                CHECK(note.empty() == !shared);
+                CHECK((note == idle) == !shared);
                 if (shared) {
                     click(mod.name.c_str());  // now only they have it
                     seconds(4);
-                    CHECK(sim::note.empty());
+                    CHECK(sim::note == idle);
                     size_t none = live.size();
                     auto& p = someone(7, there);
                     p.note = note, p.voice = 0.3f;
@@ -2980,7 +3010,7 @@ static void testOthers() {
                     bool seen = live.size() > none || body || p.bodyHidden;
                     if (!seen) std::printf("not seen on others: %s\n", mod.name.c_str());
                     CHECK(seen && !sim::monkeyHidden);
-                    p.note.clear();  // they switch it off
+                    p.note = idle;  // they switch it off
                     seconds(0.5);
                     CHECK(!p.bodyHidden);
                     sim::players.clear();
@@ -3026,7 +3056,7 @@ static void testOthers() {
     sent = sim::sent;
     CHECK(sim::note.empty());
     seconds(5);
-    CHECK(sim::sent == sent && sim::note.empty());
+    CHECK(sim::sent == sent && sim::note.empty() && othersStatus().empty());
     // The same when you leave a private one for no lobby at all
     sim::lobby = {true, true, "forest;DEFAULT;Infection;;"};
     seconds(1);

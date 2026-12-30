@@ -322,6 +322,7 @@ public:
             statusAt_ = now;
             std::string s = lobbyText(lobby);
             if (menuSettings.showFps) s = "FPS: " + std::to_string(static_cast<int>(fps + 0.5f)) + "   " + s;
+            if (auto users = othersStatus(); !users.empty()) s += "   " + users;
             status_.setText(styled(s));
         }
 
@@ -821,6 +822,7 @@ private:
             shownLobby_ = lobby;
             status_ = lobbyText(lobby);
             if (menuSettings.showFps) status_ += "   " + std::to_string(static_cast<int>(fps + 0.5f)) + " fps";
+            if (auto users = othersStatus(); !users.empty()) status_ += "   " + users;
         }
         v.status = status_;
         v.locked = !modsAllowed(lobby);

@@ -272,6 +272,9 @@ void forget(std::map<int, Other>::iterator at) {
 // ---- Your own note ----
 std::string shared;      // what the others should see
 bool mayBeThere = false; // your note could still be there
+bool lost = false;       // it was gone when looking again
+bool together = false;   // in a lobby where this works
+size_t unreadable = 0;   // notes from another version
 double sharedAt = -100, readAt = -100, checkedAt = -100;
 
 void share(std::string const& text, double now) {
@@ -295,7 +298,6 @@ std::string yourNote(Frame const& f, MenuNote const& m) {
     average += (1 / f.dt - average) * 0.3f;
     if (f.time < fpsAt || f.time - fpsAt > 5) fpsAt = f.time, fps = static_cast<int>(std::lround(average / 5) * 5);
     Visuals v = yourVisuals();
-    v.fps = std::clamp(fps, 1, 999);
     auto bit = [&](auto const& names, unsigned first) {
         for (auto& c : categories())
             if (c.name == "Visual" || c.name == "Effects")
@@ -305,8 +307,8 @@ std::string yourNote(Frame const& f, MenuNote const& m) {
     };
     bit(Visuals::kNames, 0);
     bit(Effects::kNames, Visuals::kCount);
-    if (v.on == 0 && m.where == MenuNote::Closed) return "";
-    bit(std::array{"Rainbow Trails"}, 31);
+    if (v.has(Visuals::Watch)) v.fps = std::clamp(fps, 1, 999);  // nobody sees it otherwise
+    if (v.on) bit(std::array{"Rainbow Trails"}, 31);  // it only changes the trails
     return writeNote(v, m);
 }
 
@@ -366,14 +368,15 @@ bool readNote(std::string_view text, Visuals& v, MenuNote& m) {
 }
 
 void othersFrame(Frame const& f, MenuNote (*yours)(Frame const&)) {
+    together = true;
     if (!game::has(game::Need::Others)) return;
     if (hideFromOthers) takeAway(f.time, true);
     else if (f.time < sharedAt || f.time - sharedAt >= kPause) {
         auto text = yourNote(f, yours(f));
         // Once in a while, make sure that it arrived
         bool check = !text.empty() && (f.time < checkedAt || f.time - checkedAt > 3) && f.time - sharedAt > 1.5;
-        if (check) checkedAt = f.time;
-        if (text != shared || (check && game::sharedNote() != text)) share(text, f.time);
+        if (check) checkedAt = f.time, lost = game::sharedNote() != shared;
+        if (text != shared || (check && lost)) share(text, f.time);
     }
     if (f.time < readAt || f.time - readAt >= kPause) {
         readAt = f.time;
@@ -383,12 +386,13 @@ void othersFrame(Frame const& f, MenuNote (*yours)(Frame const&)) {
             auto old = at++;
             if (!now.contains(old->first)) forget(old);
         }
+        unreadable = 0;
         for (auto& [who, text] : now) {
             auto known = others.find(who);
             if (known != others.end() && known->second.text == text) continue;
             Visuals v;
             MenuNote m;
-            if (!readNote(text, v, m)) { if (known != others.end()) forget(known); continue; }
+            if (!readNote(text, v, m)) { unreadable++; if (known != others.end()) forget(known); continue; }
             auto& o = others[who];
             // The first note says what they pressed before you saw them
             if (o.text.empty()) o.menu.presses = m.presses, o.menu.did = m.did;
@@ -409,5 +413,17 @@ void othersFrame(Frame const& f, MenuNote (*yours)(Frame const&)) {
 
 void leaveOthers(double now, bool inRoom) {
     while (!others.empty()) forget(others.begin());
+    together = lost = false;
+    unreadable = 0;
     takeAway(now, inRoom);
+}
+
+std::string othersStatus() {
+    if (!together) return "";
+    if (!game::has(game::Need::Others)) return "HyperViper users: can't check in this game version";
+    std::string s = "HyperViper users: " + std::to_string(others.size()) + " of " + std::to_string(game::othersAround());
+    if (unreadable) s += ", " + std::to_string(unreadable) + " on another build";
+    if (hideFromOthers) s += ", you're hidden";
+    else if (lost) s += ", yours isn't arriving";
+    return s;
 }

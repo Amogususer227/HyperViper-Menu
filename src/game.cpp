@@ -1439,8 +1439,11 @@ std::optional<Body> body(int who) {
     };
     return Body{*head, controller(*left, 1), controller(*right, 2)};
 }
+static int around_ = 0;
+int othersAround() { return around_; }
 std::vector<Note> notes() {
     std::vector<Note> all;
+    around_ = 0;
     std::erase_if(seen, [](Seen const& s) { return shown.frame - s.frame > 300 || !isAlive(s.rig); });
     auto* room = has(Need::Others) ? call(photonRoom, nullptr) : nullptr;
     for (auto& s : seen) {
@@ -1448,7 +1451,9 @@ std::vector<Note> notes() {
         int who = actorOf(s.rig);
         if (who != s.who && s.hidden) s.hidden = false, showBody(s.rig, true);  // the game gave it to someone else
         s.who = who;
-        if (!room || who <= 0) continue;
+        if (who <= 0) continue;
+        around_++;
+        if (!room) continue;
         if (auto text = noteOf(call(roomPlayer, room, who, false)); !text.empty()) all.push_back({who, text});
     }
     return all;
