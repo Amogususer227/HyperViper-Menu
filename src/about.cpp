@@ -496,9 +496,9 @@ std::unordered_map<std::string_view, Text> const& texts() {
         {"Previous Projectile", {"Goes back to the projectile before this one."}},
         {"Skip 10 Projectiles", {"Moves on by 10 projectiles."}},
         {"Random Projectile", {"Every throw is a random projectile."}},
-        {"Spam Projectile [A]", {"Drops 5 projectiles a second from your right hand. Everyone in the lobby sees them.", "Pick one with Projectile, then hold A."}},
-        {"Projectile Launcher [RG]", {"Launches 5 fast projectiles a second where your right hand points. Everyone in the lobby sees them.", "Pick one with Projectile, then hold right grip and point."}},
-        {"Projectile Gun [RG + RT]", {"Makes 5 projectiles a second where you point. Everyone in the lobby sees them fly there from your hand.", "Pick one with Projectile. Hold right grip to aim and pull the right trigger."}},
+        {"Spam Projectile [A]", {"Drops 8 projectiles a second from your right hand. Everyone in the lobby sees them.", "Pick one with Projectile, then hold A."}},
+        {"Projectile Launcher [RG]", {"Launches 8 fast projectiles a second where your right hand points. Everyone in the lobby sees them.", "Pick one with Projectile, then hold right grip and point."}},
+        {"Projectile Gun [RG + RT]", {"Makes 8 projectiles a second where you point. Everyone in the lobby sees them fly there from your hand.", "Pick one with Projectile. Hold right grip to aim and pull the right trigger."}},
         {"Hide From Menu Users", {"Other HyperViper users in your lobby can't see your visual mods, your menu or what you press, or that you use it. You still see theirs."}},
     };
     return all;

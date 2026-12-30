@@ -31,7 +31,9 @@ std::string projectileName(std::string name) {
 
 namespace {
 
-constexpr double kPause = 1 / 5.0;  // five a second, on your screen and on theirs: each is a message to the whole lobby
+// Eight a second, on your screen and on theirs. Each is a message to the whole lobby. The game shows at most five from
+// one player in half a second, and after more than that none for a while.
+constexpr double kPause = 1 / 8.0;
 constexpr float kSpeed = 50;        // the most that the game shows the others
 constexpr float kDrop = 6;
 constexpr double kChange = 1;       // how often Random Projectile takes another

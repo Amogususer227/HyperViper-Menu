@@ -2884,7 +2884,7 @@ static void testProjectiles() {
     click("Projectile");
     CHECK(pickedProjectile() == "SnowballProjectile");
 
-    // Five a second, and only while the button is held
+    // Eight a second, and only while the button is held
     sim::right = {{0.3f, 1.5f, 0.4f}, euler(-90, 0, 0)};
     auto during = [&](char const* name, game::Input in) {
         sim::thrown.clear(), sim::in = {};
@@ -2893,7 +2893,7 @@ static void testProjectiles() {
         CHECK(sim::thrown.empty());
         sim::in = in;
         seconds(4);
-        CHECK(sim::thrown.size() >= 18 && sim::thrown.size() <= 21);
+        CHECK(sim::thrown.size() >= 28 && sim::thrown.size() <= 33);
         for (auto& s : sim::thrown) CHECK(s.id == "SnowballProjectile");
         sim::in = {};
         size_t n = sim::thrown.size();
@@ -2926,14 +2926,14 @@ static void testProjectiles() {
     sim::throwables = all;
     seconds(3);
     CHECK(!sim::thrown.empty() && sim::thrown.back().id == "SnowballProjectile");
-    // Everyone in the lobby sees five a second, from your hand, however many mods are on
+    // Everyone in the lobby sees eight a second, from your hand, however many mods are on
     click("Projectile Launcher [RG]");
     for (auto* name : {"Spam Projectile [A]", "Projectile Launcher [RG]", "Projectile Gun [RG + RT]"}) {
         sim::in = {}, click(name), sim::lobbyThrows.clear(), seconds(1);
         CHECK(sim::lobbyThrows.empty());
         sim::in = {.rightGrab = true, .rightTrigger = 1}, sim::in.a = true;
         seconds(4);
-        CHECK(sim::lobbyThrows.size() >= 18 && sim::lobbyThrows.size() <= 21);
+        CHECK(sim::lobbyThrows.size() >= 28 && sim::lobbyThrows.size() <= 33);
         for (auto& s : sim::lobbyThrows) CHECK(s.id == "SnowballProjectile" && length(s.at - sim::right.pos) < 0.3f && length(s.vel) > 5 && length(s.vel) < 51);
         click(name);
         // The same on your own screen
@@ -2943,10 +2943,10 @@ static void testProjectiles() {
     sim::lobbyThrows.clear(), seconds(40);
     kinds.clear();
     for (auto& s : sim::lobbyThrows) kinds.insert(s.id);
-    CHECK(kinds.size() == 4 && sim::lobbyThrows.size() <= 202);
+    CHECK(kinds.size() == 4 && sim::lobbyThrows.size() <= 322);
     click("Random Projectile");
     sim::deaf = true, sim::lobbyThrows.clear(), seconds(1), sim::deaf = false, frames(16);
-    CHECK(sim::lobbyThrows.size() >= 1 && sim::lobbyThrows.size() <= 2);  // as soon as it can
+    CHECK(sim::lobbyThrows.size() >= 1 && sim::lobbyThrows.size() <= 3);  // as soon as it can
     // Not in a public lobby
     sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
     frames(3), sim::thrown.clear(), sim::lobbyThrows.clear(), seconds(2);
