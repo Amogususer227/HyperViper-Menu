@@ -1,16 +1,30 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compiles and runs the tests of the Steam version. They don't need the game."""
-import shutil, subprocess, sys, tempfile
+import base64, hashlib, shutil, subprocess, sys, tempfile
 from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
 STEAM = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(STEAM)); sys.argv = sys.argv[:1]
-import build
+import build, publish
 F = build.FRAMEWORK
 exe = Path(tempfile.mkdtemp()) / "tests.exe"
-extra = [Path(p) for p in (STEAM / "launcher/Installer.cs", STEAM / "launcher/BotSettings.cs", STEAM / "tests/InstallerTests.cs") if p.is_file()]
+extra = [Path(p) for p in (STEAM / "launcher/Installer.cs", STEAM / "launcher/BotSettings.cs", STEAM / "launcher/Updater.cs", STEAM / "tests/InstallerTests.cs", STEAM / "tests/UpdaterTests.cs") if p.is_file()]
 build.compile("exe", exe, [STEAM / "plugin/BotLink.cs", STEAM / "plugin/BotBrain.cs", STEAM / "plugin/LobbyGate.cs", STEAM / "tests/Tests.cs", *extra],
               [F / f"{n}.dll" for n in ("mscorlib", "System", "System.Core", "System.Numerics", "System.Numerics.Vectors")])
 headset = exe.with_name("headset.exe")
 if shutil.which("g++"):
     subprocess.run(["g++", "-std=c++20", "-O1", "-static", str(STEAM / "tests/headset.cpp"), str(STEAM.parent / "src/bot_link.cpp"), "-lws2_32", "-o", str(headset)], check=True)
-sys.exit(subprocess.run([str(exe), *([str(headset)] if headset.is_file() else [])]).returncode)
+# Updates signed the way publishing does it, with keys that are only for this test
+folder = exe.with_name("updates")
+folder.mkdir()
+key, stranger = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
+sign = lambda line: f"{line}\n{base64.b64encode(key.sign(line.encode(), ec.ECDSA(hashes.SHA256()))).decode()}\n".encode() + b"new"
+files = {"key": publish.public_numbers(key), "launcher": b"new launcher\n" * 9, "good": publish.sign_steam(key, "1.10", b"new launcher\n" * 9),
+         "stranger": publish.sign_steam(stranger, "1.10", b"new"), "words": sign("hello"), "menu": sign(f"abcdef0 1767225600 3 {hashlib.sha256(b'new').hexdigest()}"),
+         **{f"many{i}": publish.sign_steam(key, f"1.{i}", b"new") for i in range(60)}}
+for n, data in files.items():
+    (folder / n).write_bytes(data)
+sys.exit(subprocess.run([str(exe), str(folder), *([str(headset)] if headset.is_file() else [])]).returncode)

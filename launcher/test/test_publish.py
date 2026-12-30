@@ -101,6 +101,38 @@ update("couldn't be read")
 update("installed")
 (site / "update.bin").write_bytes(whole)
 update("current")  # an older real build can't be put back
+
+# The Steam launcher goes along when it was built here
+def steam(exe, stamp=True):
+    (src / "build/steam").mkdir(exist_ok=True)
+    (src / "build/steam/HyperViper Steam Launcher.exe").write_bytes(exe)
+    if stamp:
+        (src / "build/steam/built-from.txt").write_text(publish.steam_fingerprint(src))
+
+
+public = lambda: git("show", "updates:steam-update.bin")
+mods.write_bytes(good)
+steam(b"one")
+send()
+one = public()
+check("the Steam launcher is public", one.startswith(b"HyperViperSteam 1.") and one.endswith(b"\none"))
+check("and stays the same", "already" in send() and public() == one)
+steam(b"two")
+refused("a changed launcher with the same version", "already public")
+(src / "steam/version.txt").write_text("7.3\n")
+refused("a launcher that isn't built from this source", "after it was built")
+steam(b"two")
+send()
+check("a higher version replaces it", public().startswith(b"HyperViperSteam 7.3 3 ") and public().endswith(b"\ntwo"))
+shutil.rmtree(src / "build/steam")
+mods.write_bytes(good + b"\n// no launcher here\n")
+send()
+check("it is kept when only the menu changes", public().endswith(b"\ntwo") and git("show", "updates:HyperViper-Launcher.apk") == b"apk")
+steam(str(Path.home()).encode("utf-16-le"))
+(src / "steam/version.txt").write_text("7.4\n")
+steam(str(Path.home()).encode("utf-16-le"))
+refused("user folder in the Steam launcher", "private information")
+shutil.rmtree(src / "build/steam")
 mods.write_bytes(good + f"\n// {Path.home()}\\x\n".encode())
 refused("user folder in the source", "private information")
 mods.write_bytes(good + b"\n// broken\n")

@@ -89,6 +89,9 @@ second when it loses the headset, and never runs in a public lobby. In the Steam
 `python steam/build.py` builds the DLL and its launcher, with the .NET SDK and your own copy of the game.
 `python steam/tests/run.py` tests them.
 
+The launcher's **Update** page gets newer versions from GitHub. Every update is signed, and anything else is refused. To make
+one, raise the number in `steam/version.txt`, run `python steam/build.py` and publish.
+
 ## Building your own launcher
 
     python launcher/build.py

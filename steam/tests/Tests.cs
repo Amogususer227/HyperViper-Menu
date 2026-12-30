@@ -225,8 +225,8 @@ static class Tests
     }
     static int Main(string[] args)
     {
-        if (args.Length > 0) WithTheMenu(args[0]); else Console.WriteLine("no C++ compiler, so the menu's own code wasn't tried");
-        Lock(); Moves(); Pairing(); InstallerTests.Run(Check);
+        if (args.Length > 1) WithTheMenu(args[1]); else Console.WriteLine("no C++ compiler, so the menu's own code wasn't tried");
+        Lock(); Moves(); Pairing(); InstallerTests.Run(Check); UpdaterTests.Run(Check, args[0]);
         Console.WriteLine(failed == 0 ? "all passed" : failed + " failed");
         return failed;
     }

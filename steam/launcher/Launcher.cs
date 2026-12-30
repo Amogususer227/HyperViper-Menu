@@ -9,12 +9,13 @@ using System.Drawing.Text;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("HyperViper Steam Launcher")]
 [assembly: AssemblyProduct("HyperViper")]
-[assembly: AssemblyVersion("1.0.0.0")]
 
 namespace HyperViper.Steam
 {
@@ -28,18 +29,25 @@ namespace HyperViper.Steam
         readonly Installer installer; readonly List<Spot> spots = new List<Spot>(); readonly Timer timer = new Timer { Interval = 15 };
         readonly string setting = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HyperViper", "steam-game-folder.txt");
         BotSettings bot; bool showCode;
-        int tab; string message = ""; bool bad, running; float scale = 1; DateTime looked;
+        int tab; string message = ""; bool bad, running; float scale = 1; DateTime looked, asked;
+        readonly Updater updater; Update newer; bool asking, old = true; string trouble = "";
 
-        Launcher()
+        Launcher(bool quiet = false, bool updated = false)
         {
             Text = "HyperViper Steam Launcher"; FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; DoubleBuffered = true; BackColor = Dark; StartPosition = FormStartPosition.CenterScreen;
             using (var g = CreateGraphics()) scale = g.DpiX / 96;
             ClientSize = new Size((int)(760 * scale), (int)(470 * scale));
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
             using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("HyperViper.dll")) using (var m = new MemoryStream()) { s.CopyTo(m); installer = new Installer(m.ToArray()); }
+            var place = Resource("update.txt").Split('\n'); updater = new Updater(place[0], Convert.FromBase64String(place[1]), Assembly.GetExecutingAssembly().GetName().Version);
             Look();
+            if (quiet) return;
+            if (updated) Updated();
+            Shown += (o, e) => Ask();
             timer.Tick += (o, e) => Step(); timer.Start();
         }
+
+        static string Resource(string name) { using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)) using (var r = new StreamReader(s, Encoding.UTF8)) return r.ReadToEnd(); }
 
         static IEnumerable<string> SteamFolders()
         {
@@ -55,6 +63,7 @@ namespace HyperViper.Steam
             bot = installer.HasBepInEx ? new BotSettings(installer.Game) : null; bot?.Read();
             // A code from an older version. The game mustn't be busy with the old one.
             if (bot != null && bot.On && bot.Code == "" && installer.UpToDate && !running) try { bot.ChangeCode(); } catch (Exception) { }
+            if (old) old = !Updater.CleanUp(Application.ExecutablePath);  // the version before this one, once it has closed
             looked = DateTime.UtcNow; Arrange();
         }
         void Say(string text, bool isBad = false) { message = text; bad = isBad; Arrange(); }
@@ -94,12 +103,40 @@ namespace HyperViper.Steam
         void OpenFolder() => Try(() => Process.Start("explorer.exe", "\"" + installer.Game + "\""));
         void GetBepInEx() => Try(() => { Process.Start(new ProcessStartInfo(BepInExPage) { UseShellExecute = true }); Say("Get the file called win_x64, and unpack it into the game's folder."); });
 
+        // Looks for a newer version without holding up the window
+        void Ask()
+        {
+            if (asking) return;
+            asking = true; asked = DateTime.UtcNow; trouble = ""; Arrange();
+            Task.Factory.StartNew(() =>
+            {
+                Update found = null; string wrong = "";
+                try { found = updater.Ask(); } catch (IOException e) { wrong = e.Message; } catch (Exception) { wrong = "The update couldn't be read."; }
+                try { BeginInvoke((Action)(() => { asking = false; newer = found; trouble = wrong; Arrange(); })); } catch (InvalidOperationException) { }  // the window is closed
+            });
+        }
+        void GetUpdate() => Try(() =>
+        {
+            string me = Application.ExecutablePath;
+            Updater.Replace(me, newer.Launcher);
+            Process.Start(new ProcessStartInfo(me, "--updated") { UseShellExecute = false });
+            timer.Stop(); Close();
+        });
+        // This is the new version, just started. The menu in the game is updated too, if it was there.
+        void Updated() => Try(() =>
+        {
+            tab = 2;
+            bool menu = installer.HasBepInEx && installer.Installed && !installer.UpToDate;
+            if (menu && !running) installer.Install();
+            Say(menu && running ? "Updated. Close Gorilla Tag, then press Update and Launch for the menu." : "HyperViper is updated.");
+        });
+
         // ---- Layout, in points of a 760 x 470 window ----
         void Arrange()
         {
             var old = spots.ToDictionary(s => s.Text + s.At, s => s.Glow); spots.Clear();
-            string[] names = { "Launch", "Bot Link", "Settings" };
-            for (int i = 0; i < 3; i++) { int k = i; Add(20, 96 + 52 * i, 160, 44, names[i], () => { tab = k; message = ""; Arrange(); }, chosen: tab == i); }
+            string[] names = { "Launch", "Bot Link", "Update", "Settings" };
+            for (int i = 0; i < 4; i++) { int k = i; Add(20, 96 + 52 * i, 160, 44, names[i], () => { tab = k; message = ""; if (k == 2 && (DateTime.UtcNow - asked).TotalSeconds > 60) Ask(); Arrange(); }, chosen: tab == i); }
             bool ready = installer.Game != null && installer.HasBepInEx;
             if (tab == 0)
             {
@@ -114,6 +151,8 @@ namespace HyperViper.Steam
                 Add(646, 236, 86, 62, "New", () => Try(() => { bot.ChangeCode(); showCode = true; Say("Type the new code on your headset. The old one doesn't work any more."); }), enabled: can);
             }
             if (tab == 2)
+                Add(228, 252, 504, 74, asking ? "Checking..." : newer != null ? "Update to " + newer.Version : "Check for Updates", newer != null ? GetUpdate : (Action)Ask, main: true, enabled: !asking);
+            if (tab == 3)
             {
                 Add(228, 170, 244, 48, "Choose Game Folder", Choose); Add(488, 170, 244, 48, "Open Game Folder", OpenFolder, enabled: installer.Game != null);
                 Add(228, 232, 244, 48, "Remove HyperViper", Remove, enabled: installer.Installed); Add(488, 232, 244, 48, "Check Again", () => { Look(); Say("Checked."); });
@@ -186,7 +225,7 @@ namespace HyperViper.Steam
             using (var b = new LinearGradientBrush(new Rectangle(0, -1, 760, 473), Color.FromArgb(16, 8, 28), Color.FromArgb(58, 18, 98), 90f)) g.FillRectangle(b, 0, 0, 760, 470);
             using (var b = new SolidBrush(Color.FromArgb(95, 0, 0, 0))) g.FillRectangle(b, 0, 0, 200, 470);
             Logo(g, 18, 20, 54); Write(g, "HyperViper", 21, Words, new RectangleF(76, 24, 124, 30), true); Write(g, "Steam Launcher", 13, Dim, new RectangleF(77, 50, 120, 20));
-            string[] titles = { "Ready to play?", "Bot Link", "Settings" }; Write(g, titles[tab], 27, Words, new RectangleF(226, 26, 500, 40), true);
+            string[] titles = { "Ready to play?", "Bot Link", "Update", "Settings" }; Write(g, titles[tab], 27, Words, new RectangleF(226, 26, 500, 40), true);
             if (tab == 0)
             {
                 using (var p = Round(new RectangleF(228, 84, 504, 212), 22)) using (var b = new SolidBrush(Color.FromArgb(105, 0, 0, 0))) g.FillPath(b, p);
@@ -206,6 +245,13 @@ namespace HyperViper.Steam
                 Write(g, code, bot == null || bot.Code == "" ? 18 : 31, Words, new RectangleF(228, 236, 308, 62), true, StringAlignment.Center, StringAlignment.Center);
                 Write(g, "On your headset, open Bot, press Type Bot Code and type this code. You do that once. Don't share it: whoever has it can move this account.\n\nBoth have to be in the same home, and in the same private or modded lobby.", 14, Dim, new RectangleF(228, 312, 504, 92));
             }
+            else if (tab == 2)
+            {
+                using (var p = Round(new RectangleF(228, 84, 504, 148), 22)) using (var b = new SolidBrush(Color.FromArgb(105, 0, 0, 0))) g.FillPath(b, p);
+                Light(g, 104, !asking && newer == null && trouble == "", asking ? "Looking for a new version" : trouble != "" ? "Couldn't check" : newer != null ? "Version " + newer.Version + " is ready" : "You have the newest version", "You have version " + updater.Mine);
+                Light(g, 166, installer.UpToDate, installer.UpToDate ? "The menu in the game is up to date" : installer.Installed ? "The menu in the game needs an update" : "The menu isn't in the game yet", installer.UpToDate ? "It matches this launcher" : "Use the button on the Launch page");
+                Write(g, trouble != "" ? trouble : "The launcher starts again by itself and updates the menu in the game too. Only real HyperViper updates are accepted.", 14, trouble != "" ? Red : Dim, new RectangleF(228, 346, 504, 56));
+            }
             else
             {
                 Write(g, "Game folder", 14, Dim, new RectangleF(228, 84, 400, 20)); Write(g, installer.Game ?? "Not found", 15, Words, new RectangleF(228, 106, 504, 44));
@@ -219,6 +265,7 @@ namespace HyperViper.Steam
                 if (s.Main || s.Chosen || tab > 0 && s.At.X > 200 || s.Glow > 0.01f) Fill(g, r, s.Main ? 24 : 15, Mix(c, Color.White, 0.16f * s.Glow), Mix(c, Color.Black, 0.45f - 0.15f * s.Glow));
                 Write(g, s.Text, s.Main ? 25 : 16, s.Enabled ? Words : Color.FromArgb(110, 98, 130), s.At.X < 200 ? new RectangleF(r.X + 16, r.Y, r.Width - 16, r.Height) : r, s.Main || s.Chosen, s.At.X < 200 ? StringAlignment.Near : StringAlignment.Center, StringAlignment.Center);
             }
+            if (newer != null && !asking) using (var b = new SolidBrush(Green)) g.FillEllipse(b, 154, 217, 10, 10);  // there is something on the Update page
             if (message != "") Write(g, message, 14, bad ? Red : Dim, new RectangleF(228, 410, 504, 44), false, StringAlignment.Center, StringAlignment.Center);
         }
 
@@ -226,7 +273,7 @@ namespace HyperViper.Steam
         void Picture(string file, int page)
         {
             if (page == 1) { Look(); bot = new BotSettings(Path.Combine(Path.GetTempPath(), "hyperviper-example")); bot.Switch(true); showCode = true; }
-            tab = page; message = ""; Arrange();
+            newer = page == 4 ? new Update { Version = new Version(updater.Mine.Major, updater.Mine.Minor + 1) } : null; tab = page == 4 ? 2 : page; message = ""; Arrange();
             using (var b = new Bitmap(1520, 940)) { using (var g = Graphics.FromImage(b)) { g.ScaleTransform(2, 2); DrawAll(g); } b.Save(file, ImageFormat.Png); }
         }
         [STAThread]
@@ -234,8 +281,8 @@ namespace HyperViper.Steam
         {
             if (args.Length == 2 && args[0] == "--logo") { using (var b = new Bitmap(256, 256)) { using (var g = Graphics.FromImage(b)) { g.SmoothingMode = SmoothingMode.AntiAlias; Logo(g, 0, 0, 256); } b.Save(args[1], ImageFormat.Png); } return; }
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-            if (args.Length == 2 && args[0] == "--pictures") { using (var l = new Launcher()) for (int i = 0; i < 3; i++) l.Picture(Path.Combine(args[1], "launcher-" + i + ".png"), i); return; }
-            Application.Run(new Launcher());
+            if (args.Length == 2 && args[0] == "--pictures") { using (var l = new Launcher(true)) for (int i = 0; i < 5; i++) l.Picture(Path.Combine(args[1], "launcher-" + i + ".png"), i); return; }
+            Application.Run(new Launcher(updated: args.Length == 1 && args[0] == "--updated"));
         }
     }
 }
