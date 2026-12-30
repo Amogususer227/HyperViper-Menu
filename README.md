@@ -70,7 +70,8 @@ off next time in case one of them crashed it.
 
 ## The Steam version
 
-`HyperViper Steam Launcher.exe` puts one of two mods in the Steam game and starts it. The game needs
+**[Download the Steam launcher](https://github.com/Amogususer227/HyperViper-Menu/raw/updates/HyperViper-Steam-Launcher.exe)**.
+It puts one of two mods in the Steam game and starts it. The game needs
 [BepInEx](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6) first.
 
 - **Launch Steam Menu**: this whole menu, with the same mods. **Q** opens it on the screen, where you use it with the mouse, and

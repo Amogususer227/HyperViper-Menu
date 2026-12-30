@@ -2,7 +2,7 @@
 """Publishes the current build and its source to a public GitHub repository.
 
   branch "updates": update.bin (manifest line, signature line, then the zip), the launcher APK, and steam-update.bin,
-                    the Steam launcher of the same build, if steam/build.py was ever run here
+                    the Steam launcher of the same build, if steam/build.py was ever run here. It is there as a plain .exe too
   branch "main":    the source code, so the repository always matches the newest build
 
 Git does the signing in: its own window opens in the browser the first time. Nothing here sees a password.
@@ -20,6 +20,7 @@ SHARED = [".gitattributes", ".gitignore", "CMakeLists.txt", "HyperViper Server.p
           "dev-build.bat", "launcher", "pc", "scripts", "src", "steam", "tests"]
 SETTING = "github.txt"
 STEAM = "steam-update.bin"
+STEAM_EXE = "HyperViper-Steam-Launcher.exe"  # the same launcher, for people who don't have it yet
 
 
 class PublishError(Exception):
@@ -121,6 +122,8 @@ def publish(builder, name, log=print, apk=None, remote=None):
         source = dict(shared_files(builder.root))
     build = {"update.bin": f"{manifest}\n{signature}\n".encode() + data}
     build.update(steam_update(builder, log))
+    if STEAM in build:
+        build[STEAM_EXE] = build[STEAM].split(b"\n", 2)[2]
     if apk:
         build["HyperViper-Launcher.apk"] = Path(apk).read_bytes()
     check_private({**source, **build})
@@ -128,7 +131,7 @@ def publish(builder, name, log=print, apk=None, remote=None):
     title = "Build " + manifest.split()[0]
     # The source goes first: a build is never public without its source
     changed = push(builder.root / "build/github-main", remote, name, "main", source, title, log)
-    changed |= push(builder.root / "build/github-updates", remote, name, "updates", build, title, log, keep=("HyperViper-Launcher.apk", STEAM))
+    changed |= push(builder.root / "build/github-updates", remote, name, "updates", build, title, log, keep=("HyperViper-Launcher.apk", STEAM, STEAM_EXE))
     log(f"{title} is public. Launchers get it the next time they check." if changed else f"{title} was already public.")
 
 
