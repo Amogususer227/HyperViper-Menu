@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Gets newer versions of this launcher, which has the menu inside. The published file is one line, its signature and
-// then the new launcher:   HyperViperSteam <version> <size> <sha256>
+// then the new launcher:   HyperViperSteam <order> <size> <sha256>
+// The order says which one is newer. People see the build number, which is inside the launcher and the same as the headset's.
 // Only a file signed with HyperViper's own key is ever used, and never an older one than this.
 using System;
 using System.IO;
@@ -12,7 +13,7 @@ using System.Text.RegularExpressions;
 
 namespace HyperViper.Steam
 {
-    public sealed class Update { public Version Version; public byte[] Launcher; }
+    public sealed class Update { public Version Version; public string Build; public byte[] Launcher; }
 
     public sealed class Updater
     {
@@ -38,8 +39,9 @@ namespace HyperViper.Steam
             var launcher = all.Skip(second + 1).ToArray();
             using (var sha = SHA256.Create())
                 if (launcher.Length != int.Parse(m.Groups[2].Value) || BitConverter.ToString(sha.ComputeHash(launcher)).Replace("-", "").ToLowerInvariant() != m.Groups[3].Value) throw new IOException("The download was damaged. Try again.");
-            return new Update { Version = new Version(m.Groups[1].Value), Launcher = launcher };
+            return new Update { Version = new Version(m.Groups[1].Value), Build = BuildIn(Encoding.GetEncoding(28591).GetString(launcher)), Launcher = launcher };
         }
+        public static string BuildIn(string text) { var m = Regex.Match(text, "HyperViperBuild:([0-9a-f]{7})\n"); return m.Success ? m.Groups[1].Value : "?"; }
         static int Line(byte[] all, int from)
         {
             for (int i = from; i < Math.Min(all.Length, from + 1000); i++) if (all[i] == '\n') return i;

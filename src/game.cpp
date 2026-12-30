@@ -8,6 +8,9 @@
 
 #include "log.hpp"
 #include "sounds.hpp"
+#ifdef HV_STEAM
+#include "steam.hpp"
+#endif
 
 using il2cpp::invoke;
 
@@ -360,10 +363,12 @@ bool init() {
     qualitySet = {findMethod(quality, "set_lodBias", {FLT}),
                   findMethod(quality, "set_globalTextureMipmapLimit", {INT}),
                   findMethod(quality, "set_antiAliasing", {INT})};
+#ifndef HV_STEAM  // a PC headset's refresh rate isn't up to the game
     auto* ovr = findClass("Oculus.VR", "", "OVRPlugin");
     rateGet = findMethod(ovr, "get_systemDisplayFrequency");
     rateSet = findMethod(ovr, "set_systemDisplayFrequency", {FLT});
     rateList = findMethod(ovr, "get_systemDisplayFrequenciesAvailable");
+#endif
     listenerVolume = findMethod(listener, "set_volume", {FLT});
     clipCreate = findMethod(clip, "Create", {STR, INT, INT, INT, BOOL});
     clipSetData = findMethod(clip, "SetData", {"System.Single[]", INT});
@@ -489,11 +494,15 @@ void leaveLobby() {
 std::optional<Input> input() {
     auto* p = singleton(pollerInstance);
     if (!p) return std::nullopt;
-    return Input{field<bool>(p, leftGrabField), field<bool>(p, rightGrabField),
+    Input in{field<bool>(p, leftGrabField), field<bool>(p, rightGrabField),
                  field<bool>(p, xField), field<bool>(p, yField),
                  field<bool>(p, aField), field<bool>(p, bField),
                  field<float>(p, leftTriggerField), field<float>(p, rightTriggerField),
                  field<Vec2>(p, leftStickField), field<Vec2>(p, rightStickField)};
+#ifdef HV_STEAM
+    steam::addKeys(in);
+#endif
+    return in;
 }
 
 std::optional<Pose> hand(bool left) {
@@ -622,15 +631,17 @@ void showBody(Il2CppObject* monkey, bool on) {
     auto* skin = isAlive(look) ? call(rigActiveBody, look) : nullptr;
     if (isAlive(skin)) call(rendererSetEnabled, skin, on);
 }
-using PostTick = void (*)(Il2CppObject*, MethodInfo const*);
-PostTick originalPostTick;
 void (*beforeRig)();
 void (*afterRig)();
 bool (*bendRig)();
-void postTickHook(Il2CppObject* self, MethodInfo const* m) {  // runs for everyone's monkey
-    bool mine = self && self == il2cpp::readStaticObject(localRig);
-    if (mine) beforeRig();
-    originalPostTick(self, m);
+bool isMine(Il2CppObject* rig) { return rig && rig == il2cpp::readStaticObject(localRig); }
+}  // namespace
+void beforePostTick(Il2CppObject* self) {
+    if (rigHook == kHooked && isMine(self)) beforeRig();
+}
+void afterPostTick(Il2CppObject* self) {
+    if (rigHook != kHooked) return;
+    bool mine = isMine(self);
     if (mine) {
         afterRig();
         shown.frame++;
@@ -642,23 +653,46 @@ void postTickHook(Il2CppObject* self, MethodInfo const* m) {  // runs for everyo
     if (mine && monkeyHidden) showBody(self, false);  // the game shows it again every frame
 }
 
+namespace {
 bool canBend() {
     return bendUpdate && bendPlayer && bendTrack && bendCan && bendUsing && bendBody && bendLeft && bendRight && bendShoulders && trSetLocalRot;
 }
-using LateUpdate = void (*)(Il2CppObject*, MethodInfo const*);
-LateUpdate originalBend;
 void (*afterBend)();
+bool heldBack = false;
+}  // namespace
 // The game reads body tracking and bends everyone's torso and arms in one go. To get in between, it is told
 // that body tracking can't be used, after it has been read here.
-void bendHook(Il2CppObject* self, MethodInfo const* m) {
+void beforeBending() {
+    if (rigHook != kHooked || !canBend()) return;
     auto* p = singleton(bendPlayer);
-    bool ready = p && field<bool>(p, bendCan) && bendRig(), no = false, yes = true;
-    if (ready) il2cpp::writeField(p, bendCan, &no);
-    originalBend(self, m);
-    if (ready) il2cpp::writeField(p, bendCan, &yes);
+    bool no = false;
+    heldBack = p && field<bool>(p, bendCan) && bendRig();
+    if (heldBack) il2cpp::writeField(p, bendCan, &no);
+}
+void afterBending() {
+    if (rigHook != kHooked || !canBend()) return;
+    bool yes = true;
+    if (auto* p = singleton(bendPlayer); p && heldBack) il2cpp::writeField(p, bendCan, &yes);
+    heldBack = false;
     if (afterBend) afterBend();
 }
+
+#ifndef HV_STEAM
+namespace {
+using Hooked = void (*)(Il2CppObject*, MethodInfo const*);
+Hooked originalPostTick, originalBend;
+void postTickHook(Il2CppObject* self, MethodInfo const* m) {
+    beforePostTick(self);
+    originalPostTick(self, m);
+    afterPostTick(self);
+}
+void bendHook(Il2CppObject* self, MethodInfo const* m) {
+    beforeBending();
+    originalBend(self, m);
+    afterBending();
+}
 }  // namespace
+#endif
 
 std::optional<RigPose> rig() {
     auto p = rigTransforms();
@@ -716,18 +750,23 @@ void watchRig(void (*before)(), void (*after)(), bool (*bend)()) {
     beforeRig = before;
     afterRig = after;
     bendRig = bend;
-    originalPostTick = reinterpret_cast<PostTick>(rigPost->methodPointer);
+#ifdef HV_STEAM
+    rigHook = kHooked;
+    if (!canBend()) LOGE("couldn't follow body tracking, so some rig mods look wrong while it's on");
+#else
+    originalPostTick = reinterpret_cast<Hooked>(rigPost->methodPointer);
     rigHook = il2cpp::replaceVirtual(rigClass, rigPost, reinterpret_cast<void*>(postTickHook)) ? kHooked : kFailed;
     if (rigHook == kFailed) LOGE("couldn't follow your monkey's pose, so the Rig tab stays off");
     else LOGI("rig ready");
     if (rigHook != kHooked) return;
     if (canBend()) il2cpp::replaceMessage(bendUpdate, reinterpret_cast<void*>(bendHook), reinterpret_cast<void**>(&originalBend));
     else LOGE("couldn't follow body tracking, so some rig mods look wrong while it's on");
+#endif
 }
 
 bool whenPosed(void (*posed)()) {
     afterBend = posed;
-    return originalBend;
+    return rigHook == kHooked && canBend();
 }
 
 void setTimeScale(float s) {

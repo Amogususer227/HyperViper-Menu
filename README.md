@@ -68,13 +68,31 @@ What you switch on is saved in the game's own folder
 (`files/hyperviper-menu.txt`). If the game closes within 10 seconds of the mods coming on, they stay
 off next time in case one of them crashed it.
 
+## The Steam version
+
+`HyperViper Steam Launcher.exe` puts one of two mods in the Steam game and starts it. The game needs
+[BepInEx](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6) first.
+
+- **Launch Steam Menu**: this whole menu, with the same mods. **Q** opens it on the screen, where you use it with the mouse, and
+  the right mouse button moves it. **F8** does the same, also while you type in the search. With a headset it also opens in your hand, like on Quest.
+- **Launch Bot Remote**: makes this account your bot. See Your own bot below.
+
+Without a headset the keyboard and mouse press the controllers' buttons:
+
+| Key | Button | Key | Button |
+|---|---|---|---|
+| E, R, T | A, B, X | W A S D | left stick |
+| Right mouse, left mouse | right grip, right trigger | Left and right arrow, or middle mouse | turn |
+| G, F | left grip, left trigger | Space, Ctrl, Shift | up, down and faster in Keyboard Fly |
+
+Guns point at the mouse. The lobby rules are the same as on Quest.
+
 ## Your own bot
 
 The bot is your own second account in the Steam version of the game. It only does what your headset tells it.
 
-1. Run `HyperViper Steam Launcher.exe` on Windows and press **Install and Launch**. The game needs
-   [BepInEx](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6) first.
-2. Open **Bot Link** there and switch the bot on.
+1. Run `HyperViper Steam Launcher.exe` on Windows and press **Launch Bot Remote**. That also switches the bot on.
+2. Open **Bot Link** there to see its code.
 3. On the headset, open **Bot**, press **Type Bot Code** and type the code. You do that once.
 4. Be in the same private or modded lobby with both, and pick a move: Gorilla Human, Ride, Drive, Follow Me, Copy Me,
    Mirror Me, Dance or Race.
@@ -86,11 +104,13 @@ Both have to be on the same home network. The code is never sent, and the bot ig
 so someone on your own network who tries hard could guess it: press **New** in Bot Link if you ever need another. The bot stops within a
 second when it loses the headset, and never runs in a public lobby. In the Steam game, **F8** opens a small menu.
 
-`python steam/build.py` builds the DLL and its launcher, with the .NET SDK and your own copy of the game.
+`python steam/build.py` builds both mods and their launcher, with g++ (MinGW-w64), the .NET SDK and your own copy of the game.
 `python steam/tests/run.py` tests them.
 
-The launcher's **Update** page gets newer versions from GitHub. Every update is signed, and anything else is refused. To make
-one, raise the number in `steam/version.txt`, run `python steam/build.py` and publish.
+The launcher's **Update** page gets newer versions from GitHub. Every update is signed, and anything else is refused.
+
+The headset's menu, the Steam menu, the Bot Remote and the launcher all have the same build number. It comes from the code of all
+of them, so any change gives everything a new one. Publishing builds and sends them together.
 
 ## Building your own launcher
 
@@ -119,7 +139,8 @@ There is also a version for games patched with scotland2: run `scripts/setup.ps1
 - `src/sounds.hpp`: click sounds, as audio data
 - `launcher/`: the headset app, and its tests
 - `src/bot.cpp`, `src/bot_link.cpp`: the Bot tab, and how it talks to the bot
-- `steam/`: the bot's side: the DLL for the Steam version, its launcher and their tests
+- `steam/`: the Steam version: the launcher, the Bot Remote (`plugin/`), what loads the menu (`menu/`) and their tests
+- `src/mono.cpp`, `src/steam.cpp`, `src/entry_steam.cpp`: the parts of the menu that only the Steam version has
 - `pc/hyperviper_server.py`: compiles and signs builds; `pc/publish.py`: puts them on GitHub
 - `tests/tests.cpp`: presses every button in a simulated game; `tests/render.py` draws the result
 

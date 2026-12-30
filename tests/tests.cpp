@@ -18,8 +18,16 @@
 #include "models.hpp"
 #include "mods.hpp"
 #include "vtable.hpp"
+#ifdef HV_STEAM
+#include "steam.hpp"
+#endif
 
 static int failures = 0;
+#ifdef HV_STEAM
+constexpr int kExtra = 1;  // Keyboard Fly
+#else
+constexpr int kExtra = 0;
+#endif
 #define CHECK(x) ((x) ? void() : (failures++, void(std::printf("FAILED line %d: %s\n", __LINE__, #x))))
 
 // ---- Simulated game ----
@@ -96,7 +104,14 @@ float monkeySize() { return 1; }
 bool has(Need n) { return !sim::missing.contains(n); }
 LobbyInfo lobbyInfo() { return sim::lobby; }
 std::string roomName() { return "MYROOM7"; }
-std::optional<Input> input() { return sim::loaded ? std::optional(sim::in) : std::nullopt; }
+std::optional<Input> input() {
+    if (!sim::loaded) return std::nullopt;
+    auto in = sim::in;
+#ifdef HV_STEAM
+    steam::addKeys(in);
+#endif
+    return in;
+}
 std::optional<Pose> hand(bool l) { return l ? sim::left : sim::right; }
 std::optional<Pose> head() { return sim::head; }
 Vec3 velocity() { return sim::vel; }
@@ -397,7 +412,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 431);  // README.md says how many
+    CHECK(total == 431 + kExtra);  // README.md says how many
 }
 
 static void enableAll() {
@@ -2070,7 +2085,7 @@ static void testAbout() {
     // Longest page, in capitals and big
     menuSettings.upper = true;
     menuSettings.hideReturn = true;
-    ask(5);
+    ask(5 + kExtra);
     CHECK(aboutText().find("HOLD A TO SPEED UP") != std::string::npos && rowText(menu::kBack) == "RETURN");
     dump("about-capitals.tsv");
     sim::in = {}; frames(3);  // closing goes back to the categories, because Return is hidden
@@ -2339,6 +2354,97 @@ static void testWindow() {
     clean();
 }
 
+#ifdef HV_STEAM
+// The Steam version's window with a mouse and a keyboard
+static void mouse(float x, float y) {
+    auto& d = steam::desktop;
+    d.mouseOn = 1, d.mouseX = x, d.mouseY = y;
+    frames(3); d.mouseDown = 1; frames(3); d.mouseDown = 0; frames(3);
+}
+static void typeKeys(char const* text) { for (; *text; text++) { steam::desktop.typed = *text; frames(1); steam::desktop.typed = 0; frames(1); } }
+static void testDesktop() {
+    auto& d = steam::desktop;
+    clean();
+    sim::lobby = {false, {}, {}};
+    d = {};
+    d.flat = 1;
+    auto tab = [](int i) { mouse(140, 76 + std::min(42.0f, 768.0f / static_cast<float>(categories().size() + (menuSettings.hideSearch ? 1 : 2))) * (static_cast<float>(i) + 0.45f)); };
+    auto row = [](int i) { mouse(600, 102 + 30 + 68 * static_cast<float>(i)); };
+    frames(5);
+    CHECK(!screenMenu() && live.empty());
+    d.toggle = 1; frames(2);
+    CHECK(screenMenu() && screenMenu()->triangles.size() > 300 && menuOpen && live.empty() && !sim::panel.visible);  // nothing in the game itself
+    CHECK(screenMenu()->uv.size() == screenMenu()->at.size() && screenMenu()->color.size() == screenMenu()->at.size());
+    tab(1); row(0);
+    CHECK(named("Fly [A]").enabled);
+    // The mouse is for the menu while it is over it, and for mods when it isn't
+    d.keys = steam::kRightTrigger | steam::kRightGrab; frames(2);
+    CHECK(game::input()->rightTrigger == 0 && !game::input()->rightGrab);
+    d.mouseOn = 0; frames(2);
+    CHECK(game::input()->rightTrigger == 1 && game::input()->rightGrab);
+    d.keys = 0; frames(2);
+    // E is A
+    sim::vel = {}; Vec3 from = sim::pos;
+    d.keys = steam::kA; frames(10);
+    CHECK(length(sim::pos - from) > 0.1f || length(sim::vel) > 1);
+    d.keys = 0; frames(2);
+    // Typing is for the search and nothing else
+    tab(static_cast<int>(categories().size()) + 1);
+    CHECK(steam::typing);
+    d.keys = steam::kA | steam::kLeftTrigger; d.moveY = 1;
+    frames(2);
+    CHECK(!game::input()->a && game::input()->leftTrigger == 0 && game::input()->leftStick.y == 0);
+    d.keys = 0, d.moveY = 0;
+    d.toggle = 1; frames(2); CHECK(screenMenu() && steam::typing);  // Q is a letter here
+    d.toggle = 2; frames(2); CHECK(!screenMenu() && !steam::typing);  // and F8 isn't
+    d.toggle = 1; frames(2); CHECK(screenMenu() && steam::typing);
+    typeKeys("KEYBOARD FL\b"); typeKeys("\n");
+    CHECK(named("Keyboard Fly [W A S D]").enabled);
+    tab(0);
+    CHECK(!steam::typing && named("Fly [A]").enabled);
+    d.toggle = 1; frames(2);
+    CHECK(!screenMenu() && !menuOpen && !steam::typing && !steam::overMenu);
+    // Flying: forward, up, faster, and still when nothing is pressed
+    sim::head = {{0, 2, 0}, {}};
+    d.moveY = 1; frames(2); CHECK(sim::vel.z > 1 && std::fabs(sim::vel.y) < 0.01f); float slow = sim::vel.z;
+    d.keys = steam::kFast; frames(2); CHECK(std::fabs(sim::vel.z - slow * 2) < 0.1f);
+    d.moveY = 0; d.keys = steam::kUpKey; frames(2); CHECK(sim::vel.y > 1);
+    d.keys = 0; frames(2); CHECK(length(sim::vel) < 0.01f);
+    // The lobby lock: nothing moves you in a public lobby, and the menu says so
+    sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
+    frames(3); sim::changes = 0; sim::vel = {1, 2, 3};
+    d.keys = steam::kA | steam::kRightGrab | steam::kRightTrigger | steam::kUpKey; d.moveY = 1; d.turn = 5; frames(20);
+    CHECK(sim::changes == 0 && sim::vel.x == 1);
+    d.keys = 0, d.moveY = 0;
+    d.toggle = 1; frames(2); tab(1); bool was = named("Hand Fly [RG]").enabled;
+    for (int i = 0; i < 6; i++) row(i);
+    CHECK(sim::changes == 0 && named("Hand Fly [RG]").enabled == was);
+    d.turn = 0; d.toggle = 1; frames(2);
+    sim::lobby = {false, {}, {}}; frames(3);
+    d.turn = 5; sim::changes = 0; frames(3); CHECK(sim::changes > 0); d.turn = 0;
+    // Your hand points where the mouse does
+    sim::wallAt = -1;
+    d.eye = {0, 3, -3}, d.look = normalized(Vec3{0.3f, -0.2f, 1});
+    Pose hand{{0.3f, 1.7f, 0.4f}, {}}; steam::aim(hand);
+    Vec3 target = d.eye + d.look * 10;
+    CHECK(length(normalized(target - hand.pos) - pointing(hand)) < 0.01f);
+    d.flat = 0; Pose same{{1, 1, 1}, {}}; steam::aim(same); CHECK(same.rot.w == 1);  // with a headset it is your real hand
+    // The code for the bot is typed on the keyboard too, and nothing opens in the game
+    clean();
+    sim::lobby = {false, {}, {}};
+    d.flat = 1; d.toggle = 1; frames(2);
+    tab(static_cast<int>(categories().size()) + 1);
+    typeKeys("TYPE BOT CODE\n"); frames(2);
+    CHECK(live.empty() && screenMenu() && steam::typing && bot::code().empty());
+    typeKeys("AB23\n"); frames(2);
+    CHECK(bot::code() == "AB23" && live.empty());
+    bot::setCode("");
+    d = {}; d.toggle = 2; frames(3);
+    clean();
+    CHECK(!screenMenu());
+    d = {};
+}
+#endif
 static void testLateStart() {
     clean();
     std::remove("late.txt"); std::remove("late.txt.starting");
@@ -2732,6 +2838,9 @@ int main() {
     testMenuSettings();
     testLegs();
     testBot();
+#ifdef HV_STEAM
+    testDesktop();
+#endif
     testLateStart();
     testMissing();
     CHECK(sim::clicks > 100);

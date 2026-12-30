@@ -21,7 +21,7 @@ namespace HyperViper
         public bool Wall(NVec from, NVec way, float distance) => Physics.SphereCastNonAlloc(Plugin.U(from), 0.12f, Plugin.U(way), hits, distance, Layers, QueryTriggerInteraction.Ignore) > 0;
     }
 
-    [BepInPlugin("com.hyperviper.menu", "HyperViper Menu", "1.0.0")]
+    [BepInPlugin("com.hyperviper.menu", "HyperViper Bot Remote", Build.Order)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public static Vector3 U(NVec v) => new Vector3(v.X, v.Y, v.Z);
@@ -40,7 +40,7 @@ namespace HyperViper
 
         void Awake()
         {
-            plugin = this;
+            plugin = this; Logger.LogInfo("Build " + Build.Number);
             Application.runInBackground = true;  // the bot has to keep moving when another window is in front
             botOn = Config.Bind("Bot", "Enabled", false, "Lets the headset with your pairing code control this monkey.");
             code = Config.Bind("Bot", "PairingCode", "", "Only a headset with this code is listened to. Don't share it.");

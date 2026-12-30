@@ -87,6 +87,12 @@ void setTorso(Torso const& t);
 // Calls the first two around the game's own posing of your monkey, every frame. `bend` runs before the game
 // bends its torso and arms, and returns true if it has already read body tracking.
 void watchRig(void (*before)(), void (*after)(), bool (*bend)());
+// The game's own code runs between these: VRRig.PostTick, for everyone's monkey, and GorillaIKMgr.LateUpdate.
+// On the headset watchRig arranges that, and in the Steam version steam/menu/Plugin.cs does.
+void beforePostTick(Il2CppObject* rig);
+void afterPostTick(Il2CppObject* rig);
+void beforeBending();
+void afterBending();
 
 // How the world looks and sounds to you
 void setTimeScale(float s);

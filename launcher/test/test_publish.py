@@ -102,37 +102,53 @@ update("installed")
 (site / "update.bin").write_bytes(whole)
 update("current")  # an older real build can't be put back
 
-# The Steam launcher goes along when it was built here
-def steam(exe, stamp=True):
-    (src / "build/steam").mkdir(exist_ok=True)
-    (src / "build/steam/HyperViper Steam Launcher.exe").write_bytes(exe)
-    if stamp:
-        (src / "build/steam/built-from.txt").write_text(publish.steam_fingerprint(src))
+# The Steam launcher goes along when it was ever built here, always with the headset's build number
+built = []
 
 
+def fake_steam(root, exe=None):  # the real one is steam/build.py
+    folder = root / "build/steam"
+    folder.mkdir(exist_ok=True)
+    (folder / "HyperViper Steam Launcher.exe").write_bytes(exe or b"exe of " + builder.tried[:7].encode())
+    (folder / "built-from.txt").write_text(builder.tried)
+    built.append(builder.tried[:7])
+
+
+publish.build_steam = fake_steam
 public = lambda: git("show", "updates:steam-update.bin")
+number = lambda: git("show", "updates:update.bin").split(b" ", 1)[0]
+order = lambda: [int(x) for x in public().split()[1].split(b".")]
 mods.write_bytes(good)
-steam(b"one")
+builder.refresh()
+fake_steam(src)
 send()
-one = public()
-check("the Steam launcher is public", one.startswith(b"HyperViperSteam 1.") and one.endswith(b"\none"))
+one, first = public(), order()
+check("the Steam launcher is public with the same build number", one.startswith(b"HyperViperSteam ") and one.endswith(b"\nexe of " + number()) and first > [2, 0])
 check("and stays the same", "already" in send() and public() == one)
-steam(b"two")
-refused("a changed launcher with the same version", "already public")
-(src / "steam/version.txt").write_text("7.3\n")
-refused("a launcher that isn't built from this source", "after it was built")
-steam(b"two")
+real, publish.steam_order = publish.steam_order, lambda built: real(built + 60)  # a minute later
+mods.write_bytes(good + b"\n// only the menu\n")
 send()
-check("a higher version replaces it", public().startswith(b"HyperViperSteam 7.3 3 ") and public().endswith(b"\ntwo"))
-shutil.rmtree(src / "build/steam")
-mods.write_bytes(good + b"\n// no launcher here\n")
+check("a change in the menu builds it again", public().endswith(b"\nexe of " + number()) and order() > first and number() != one[-7:])
+before = number()
+time.sleep(1.1)
+publish.steam_order = lambda built: real(built + 120)
+code = src / "steam/launcher/Launcher.cs"
+code.write_bytes(code.read_bytes() + b"\n// only the launcher\n")
 send()
-check("it is kept when only the menu changes", public().endswith(b"\ntwo") and git("show", "updates:HyperViper-Launcher.apk") == b"apk")
-steam(str(Path.home()).encode("utf-16-le"))
-(src / "steam/version.txt").write_text("7.4\n")
-steam(str(Path.home()).encode("utf-16-le"))
+check("a change in the Steam launcher gives both a new number", number() != before and public().endswith(b"\nexe of " + number()))
+update("installed")  # and the headset gets it too
+publish.steam_order = lambda built: "1.5"
+mods.write_bytes(good + b"\n// an old clock\n")
+refused("an older Steam launcher", "newer than this one")
+publish.steam_order = lambda built: real(built + 180)
+mods.write_bytes(good + b"\n// not built yet\n")
+publish.build_steam = lambda root: (_ for _ in ()).throw(publish.PublishError("couldn't be built"))
+refused("a Steam launcher that can't be built", "couldn't be built")
+publish.build_steam = lambda root: fake_steam(root, str(Path.home()).encode("utf-16-le"))
 refused("user folder in the Steam launcher", "private information")
 shutil.rmtree(src / "build/steam")
+send()
+check("without one built here the public one is kept", public().startswith(b"HyperViperSteam ") and git("show", "updates:HyperViper-Launcher.apk") == b"apk")
 mods.write_bytes(good + f"\n// {Path.home()}\\x\n".encode())
 refused("user folder in the source", "private information")
 mods.write_bytes(good + b"\n// broken\n")

@@ -47,9 +47,16 @@ class Builder:
         files += [self.root / "scripts/headset" / n for n in ("run.sh", "load.js")]
         return files + sorted(p for p in (self.root / "src").rglob("*") if p.is_file())
 
+    def steam_sources(self):
+        """The Steam launcher's and mods' own code. Not in the zip, but it counts for the build number."""
+        steam = self.root / "steam"
+        own = sorted(p for n in ("launcher", "menu", "plugin") for p in (steam / n).rglob("*") if p.is_file())
+        return [p for p in (steam / "build.py",) if p.is_file()] + own
+
     def fingerprint(self):
+        """The build number is the start of this. Everything is in it, so the headset and Steam always have the same one."""
         h = hashlib.sha256()
-        for f in self.sources():
+        for f in self.sources() + self.steam_sources():
             data = f.read_bytes()
             h.update(f"{f.relative_to(self.root).as_posix()}\0{len(data)}\0".encode() + data)
         return h.hexdigest()
@@ -112,6 +119,7 @@ class Builder:
                     add(f.name, data)
                 add("source/" + name, data)
             add("LICENSE", (self.root / "LICENSE").read_bytes())
+            add("BUILD", source[:7].encode())  # so a new build is new for the headset too if only the Steam side changed
         data = out.getvalue()
         sha = hashlib.sha256(data).hexdigest()
         # Starting the server again must not make the same build look like a new one

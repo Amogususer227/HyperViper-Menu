@@ -16,6 +16,14 @@
 #include "rig.hpp"
 #include "sound.hpp"
 #include "visual.hpp"
+#ifdef HV_STEAM
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#include "steam.hpp"
+#endif
 
 using game::Need, game::Object, game::Shape, game::Tune, game::Quality;
 using In = game::Input;
@@ -633,10 +641,15 @@ float travelled = 0, fps = 72;
 template <bool* Flag> void setFlag() { *Flag = true; }
 template <bool* Flag> void clearFlag() { *Flag = false; }
 long memoryUsed() {
+#ifdef HV_STEAM
+    PROCESS_MEMORY_COUNTERS now{};
+    return GetProcessMemoryInfo(GetCurrentProcess(), &now, sizeof(now)) ? static_cast<long>(now.WorkingSetSize >> 20) : 0;
+#else
     std::ifstream in("/proc/self/status");
     for (std::string word; in >> word;)
         if (long kb = 0; word == "VmRSS:" && in >> kb) return kb / 1024;
     return 0;
+#endif
 }
 void hud(Frame& f) {
     static Every ready;
@@ -755,6 +768,9 @@ std::vector<Category> build() {
             if (std::fabs(s.x) < 0.3f && std::fabs(s.y) < 0.3f) return;
             glide(f, forward(f.head.rot) * s.y + right(f.head.rot) * s.x, fly());
         }),
+#ifdef HV_STEAM
+        toggle("Keyboard Fly [W A S D]", Need::Move, [](Frame& f) { steam::keyboardFly(f.vel, f.head, fly()); }),
+#endif
         toggle("Hand Fly [RG]", Need::Move, [](Frame& f) { if (f.in.rightGrab) glide(f, pointing(f.right), fly()); }),
         toggle("Superman [Both Grips]", Need::Move, [](Frame& f) {
             Vec3 d = (f.left.pos + f.right.pos) * 0.5f - f.head.pos;

@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds HyperViper for the Steam version: python steam/build.py [game folder]
-Makes build/steam/HyperViper.dll and build/steam/HyperViper Steam Launcher.exe, which has the DLL inside.
-Needs the .NET SDK, and the game with BepInEx: the DLL is compiled against your own copy of both."""
-import base64, struct, subprocess, sys
+Makes HyperViper Steam Launcher.exe in build/steam. It has two mods inside, and puts one of them in the game:
+  Steam Menu   src/ as a Windows file, HyperViper.native, and steam/menu/, which loads it
+  Bot Remote   steam/plugin/
+Needs g++ (MinGW-w64), the .NET SDK, and the game with BepInEx: the mods are compiled against your own copy of both."""
+import base64, os, re, shutil, struct, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parent / "build/steam"
@@ -29,28 +33,57 @@ def compile(kind, out, sources, references, *more):
         sys.exit(1)
 
 
-def plugin():
+def native():
+    """The menu itself: the same source as the headset's, with src/mono.cpp and src/entry_steam.cpp for this game."""
+    root, made = HERE.parent, OUT / "o"
+    made.mkdir(exist_ok=True)
+    gcc = shutil.which("g++") or sys.exit("g++ wasn't found. Get MinGW-w64, for example from winlibs.com, and add its bin folder to PATH")
+    names = [n for n in re.search(r"mod-common OBJECT ([^)]*)", (root / "CMakeLists.txt").read_text())[1].split() if n != "src/il2cpp.cpp"] + ["src/mono.cpp", "src/steam.cpp", "src/entry_steam.cpp"]
+    flags = ["-std=c++20", "-O2", "-DNDEBUG", "-DHV_STEAM", "-DIMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS", "-fvisibility=hidden", f"-ffile-prefix-map={root}=/src"]
+
+    def one(name):
+        o = made / (Path(name).stem + ".o")
+        warn = ["-w"] if "/imgui/" in name else ["-Wall", "-Wextra", "-Wno-missing-field-initializers", "-Wno-cast-function-type"]
+        return o, subprocess.run([gcc, *flags, *warn, "-c", str(root / name), "-o", str(o)], capture_output=True, text=True)
+    with ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as pool:
+        done = list(pool.map(one, names))
+    for _, r in done:
+        if r.stderr:
+            print(r.stderr.replace(str(root), ""))
+    if any(r.returncode for _, r in done):
+        sys.exit(1)
+    out = OUT / "menu/HyperViper.native"
+    subprocess.run([gcc, "-shared", "-s", "-static", "-Wl,--no-insert-timestamp", *(str(o) for o, _ in done), "-lws2_32", "-lpsapi", "-o", str(out)], check=True)
+    print(f"{out.name}: {out.stat().st_size // 1024} KB")
+
+
+def plugins(number, order):
     managed = GAME / "Gorilla Tag_Data/Managed"
     if not managed.is_dir() or not (GAME / "BepInEx/core/BepInEx.dll").is_file():
         sys.exit("Gorilla Tag with BepInEx wasn't found. Give its folder: python steam/build.py <folder>")
     skip = {"System.Numerics.Vectors.dll"}
     references = [p for p in sorted(managed.glob("*.dll")) if p.name not in skip] + [GAME / "BepInEx/core" / n for n in ("BepInEx.dll", "0Harmony.dll")]
-    compile("library", OUT / "HyperViper.dll", sorted((HERE / "plugin").glob("*.cs")), references)
+    # BepInEx only takes numbers with dots, so it gets the order and the log says the build
+    made = OUT / "build.cs"
+    made.write_text(f'namespace HyperViper {{ static class Build {{ public const string Number = "{number}", Order = "{order}.0"; }} }}\n')
+    for name, source, more in (("bot", "plugin", []), ("menu", "menu", ["-unsafe"])):
+        compile("library", OUT / name / "HyperViper.dll", [*sorted((HERE / source).glob("*.cs")), made], references, *more)
+    made.unlink()
 
 
-def launcher():
+def launcher(number, order):
     names = ("mscorlib", "System", "System.Core", "System.Drawing", "System.Windows.Forms")
     icon = HERE / "launcher/icon.ico"
     exe = OUT / "HyperViper Steam Launcher.exe"
-    # Its version, and where it finds updates and the key they are signed with
+    # Its build, and where it finds updates and the key they are signed with
     version, place = OUT / "version.cs", OUT / "update.txt"
-    version.write_text(f'[assembly: System.Reflection.AssemblyVersion("{publish.steam_version(HERE.parent)}.0.0")]\n')
+    version.write_text(f'[assembly: System.Reflection.AssemblyVersion("{order}.0.0")]\n')
     name, key = publish.repository(), publish.public_numbers(hv.signing_key())
-    place.write_text((publish.update_url(name, publish.STEAM) if name else "") + "\n" + base64.b64encode(key).decode(), newline="\n")
+    place.write_text((publish.update_url(name, publish.STEAM) if name else "") + "\n" + base64.b64encode(key).decode() + f"\nHyperViperBuild:{number}\n", newline="\n")
 
     def make(*more):
         compile("winexe", exe, [*sorted((HERE / "launcher").glob("*.cs")), version], [FRAMEWORK / f"{n}.dll" for n in names],
-                f"-resource:{OUT / 'HyperViper.dll'},HyperViper.dll", f"-resource:{place},update.txt", f"-win32manifest:{HERE / 'launcher/app.manifest'}", "-platform:anycpu", *more)
+                *(f"-resource:{OUT / n},{n}" for n in ("bot/HyperViper.dll", "menu/HyperViper.dll", "menu/HyperViper.native")), f"-resource:{place},update.txt", f"-win32manifest:{HERE / 'launcher/app.manifest'}", "-platform:anycpu", *more)
     if not icon.is_file():  # the launcher draws its own icon. An .ico is a small header with a PNG after it
         make()
         png = OUT / "icon.png"
@@ -60,11 +93,21 @@ def launcher():
         png.unlink()
     make(f"-win32icon:{icon}")
     version.unlink(), place.unlink()
-    (OUT / "built-from.txt").write_text(publish.steam_fingerprint(HERE.parent))
 
 
 if __name__ == "__main__":
-    OUT.mkdir(parents=True, exist_ok=True)
-    plugin()
-    if list((HERE / "launcher").glob("*.cs")):
-        launcher()
+    for n in ("bot", "menu"):
+        (OUT / n).mkdir(parents=True, exist_ok=True)
+    # The headset's menu is compiled first: both have the same build number and time
+    menu = hv.Builder(HERE.parent)
+    menu.refresh()
+    if menu.state != "ready":
+        sys.exit(1)
+    number, built = menu.manifest.split()[:2]
+    (OUT / "built-from.txt").unlink(missing_ok=True)
+    native()
+    plugins(number, publish.steam_order(int(built)))
+    launcher(number, publish.steam_order(int(built)))
+    if menu.fingerprint() == menu.tried:
+        (OUT / "built-from.txt").write_text(menu.tried)
+    print(f"Build {number}")

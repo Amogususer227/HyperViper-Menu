@@ -30,7 +30,7 @@ namespace HyperViper.Steam
         readonly string setting = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HyperViper", "steam-game-folder.txt");
         BotSettings bot; bool showCode;
         int tab; string message = ""; bool bad, running; float scale = 1; DateTime looked, asked;
-        readonly Updater updater; Update newer; bool asking, old = true; string trouble = "";
+        readonly Updater updater; readonly string build; Update newer; bool asking, old = true; string trouble = "";
 
         Launcher(bool quiet = false, bool updated = false)
         {
@@ -38,8 +38,8 @@ namespace HyperViper.Steam
             using (var g = CreateGraphics()) scale = g.DpiX / 96;
             ClientSize = new Size((int)(760 * scale), (int)(470 * scale));
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
-            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("HyperViper.dll")) using (var m = new MemoryStream()) { s.CopyTo(m); installer = new Installer(m.ToArray()); }
-            var place = Resource("update.txt").Split('\n'); updater = new Updater(place[0], Convert.FromBase64String(place[1]), Assembly.GetExecutingAssembly().GetName().Version);
+            installer = new Installer(Bytes("bot/HyperViper.dll"), Bytes("menu/HyperViper.dll"), Bytes("menu/HyperViper.native"));
+            var place = Resource("update.txt").Split('\n'); updater = new Updater(place[0], Convert.FromBase64String(place[1]), Assembly.GetExecutingAssembly().GetName().Version); build = Updater.BuildIn(Resource("update.txt"));
             Look();
             if (quiet) return;
             if (updated) Updated();
@@ -47,6 +47,7 @@ namespace HyperViper.Steam
             timer.Tick += (o, e) => Step(); timer.Start();
         }
 
+        static byte[] Bytes(string name) { using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)) using (var m = new MemoryStream()) { s.CopyTo(m); return m.ToArray(); } }
         static string Resource(string name) { using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream(name)) using (var r = new StreamReader(s, Encoding.UTF8)) return r.ReadToEnd(); }
 
         static IEnumerable<string> SteamFolders()
@@ -62,7 +63,7 @@ namespace HyperViper.Steam
             running = Process.GetProcessesByName("Gorilla Tag").Length > 0;
             bot = installer.HasBepInEx ? new BotSettings(installer.Game) : null; bot?.Read();
             // A code from an older version. The game mustn't be busy with the old one.
-            if (bot != null && bot.On && bot.Code == "" && installer.UpToDate && !running) try { bot.ChangeCode(); } catch (Exception) { }
+            if (bot != null && bot.On && bot.Code == "" && installer.Ready(Kind.Bot) && !running) try { bot.ChangeCode(); } catch (Exception) { }
             if (old) old = !Updater.CleanUp(Application.ExecutablePath);  // the version before this one, once it has closed
             looked = DateTime.UtcNow; Arrange();
         }
@@ -76,15 +77,17 @@ namespace HyperViper.Steam
         }
 
         // ---- What the buttons do ----
-        void Go() => Try(() =>
+        static string ModName(Kind kind) => kind == Kind.Menu ? "Steam Menu" : "Bot Remote";
+        void Go(Kind kind) => Try(() =>
         {
-            if (!installer.UpToDate)
+            if (!installer.Ready(kind))
             {
-                if (running) { Say("Close Gorilla Tag first, so the menu can be updated.", true); return; }
-                installer.Install();
+                if (running) { Say(installer.Has(kind) ? "Close Gorilla Tag first, so the " + ModName(kind) + " can be updated." : "Close Gorilla Tag first, so I can switch to the " + ModName(kind) + ".", true); return; }
+                installer.Install(kind);
             }
+            if (kind == Kind.Bot && !bot.On) bot.Switch(true);
             Process.Start(new ProcessStartInfo("steam://rungameid/" + Installer.AppId) { UseShellExecute = true });
-            Say("Steam is starting Gorilla Tag. Press F8 in the game to show or hide the menu.");
+            Say(kind == Kind.Menu ? "Steam is starting Gorilla Tag. Press Q in the game for the menu, or Y on a controller." : "Steam is starting Gorilla Tag as your bot. Its code for your headset is on the Bot Link page.");
         });
         void Remove() => Try(() =>
         {
@@ -127,8 +130,8 @@ namespace HyperViper.Steam
         {
             tab = 2;
             bool menu = installer.HasBepInEx && installer.Installed && !installer.UpToDate;
-            if (menu && !running) installer.Install();
-            Say(menu && running ? "Updated. Close Gorilla Tag, then press Update and Launch for the menu." : "HyperViper is updated.");
+            if (menu && !running) installer.Install(installer.Now);
+            Say(menu && running ? "Updated. Close Gorilla Tag, then launch it from here for the new " + ModName(installer.Now) + "." : "HyperViper is updated.");
         });
 
         // ---- Layout, in points of a 760 x 470 window ----
@@ -140,8 +143,8 @@ namespace HyperViper.Steam
             bool ready = installer.Game != null && installer.HasBepInEx;
             if (tab == 0)
             {
-                string go = installer.Game == null ? "Choose Game Folder" : !installer.HasBepInEx ? "Get BepInEx" : installer.UpToDate ? "Launch" : installer.Installed ? "Update and Launch" : "Install and Launch";
-                Add(228, 316, 504, 74, go, installer.Game == null ? Choose : ready ? (Action)Go : GetBepInEx, main: true);
+                if (!ready) Add(228, 312, 504, 74, installer.Game == null ? "Choose Game Folder" : "Get BepInEx", installer.Game == null ? (Action)Choose : GetBepInEx, main: true);
+                else { Add(228, 312, 244, 74, "Launch Steam Menu", () => Go(Kind.Menu), main: true); Add(488, 312, 244, 74, "Launch Bot Remote", () => Go(Kind.Bot), main: true); }
             }
             if (tab == 1)
             {
@@ -151,7 +154,7 @@ namespace HyperViper.Steam
                 Add(646, 236, 86, 62, "New", () => Try(() => { bot.ChangeCode(); showCode = true; Say("Type the new code on your headset. The old one doesn't work any more."); }), enabled: can);
             }
             if (tab == 2)
-                Add(228, 252, 504, 74, asking ? "Checking..." : newer != null ? "Update to " + newer.Version : "Check for Updates", newer != null ? GetUpdate : (Action)Ask, main: true, enabled: !asking);
+                Add(228, 252, 504, 74, asking ? "Checking..." : newer != null ? "Update to " + newer.Build : "Check for Updates", newer != null ? GetUpdate : (Action)Ask, main: true, enabled: !asking);
             if (tab == 3)
             {
                 Add(228, 170, 244, 48, "Choose Game Folder", Choose); Add(488, 170, 244, 48, "Open Game Folder", OpenFolder, enabled: installer.Game != null);
@@ -225,20 +228,26 @@ namespace HyperViper.Steam
             using (var b = new LinearGradientBrush(new Rectangle(0, -1, 760, 473), Color.FromArgb(16, 8, 28), Color.FromArgb(58, 18, 98), 90f)) g.FillRectangle(b, 0, 0, 760, 470);
             using (var b = new SolidBrush(Color.FromArgb(95, 0, 0, 0))) g.FillRectangle(b, 0, 0, 200, 470);
             Logo(g, 18, 20, 54); Write(g, "HyperViper", 21, Words, new RectangleF(76, 24, 124, 30), true); Write(g, "Steam Launcher", 13, Dim, new RectangleF(77, 50, 120, 20));
+            Write(g, "Build " + build, 13, Dim, new RectangleF(36, 436, 150, 20));
             string[] titles = { "Ready to play?", "Bot Link", "Update", "Settings" }; Write(g, titles[tab], 27, Words, new RectangleF(226, 26, 500, 40), true);
             if (tab == 0)
             {
                 using (var p = Round(new RectangleF(228, 84, 504, 212), 22)) using (var b = new SolidBrush(Color.FromArgb(105, 0, 0, 0))) g.FillPath(b, p);
                 Light(g, 104, installer.Game != null, installer.Game != null ? "Gorilla Tag found" : "Gorilla Tag not found", installer.Game != null ? "From your Steam library" : "Choose the folder it is in");
                 Light(g, 166, installer.HasBepInEx, installer.HasBepInEx ? "BepInEx is ready" : "BepInEx is missing", installer.HasBepInEx ? "It loads mods into the game" : "HyperViper needs it to load");
-                Light(g, 228, installer.UpToDate, installer.UpToDate ? "HyperViper is installed" : installer.Installed ? "HyperViper needs an update" : "HyperViper isn't installed yet", installer.UpToDate ? "Your other mods stay as they are" : "The button below does it for you");
+                Light(g, 228, installer.UpToDate, installer.UpToDate ? ModName(installer.Now) + " is in the game" : installer.Installed ? ModName(installer.Now) + " needs an update" : "HyperViper isn't installed yet", "The buttons below put the right one in for you");
+                if (installer.Game != null && installer.HasBepInEx)
+                {
+                    Write(g, "The whole menu, to play with", 13, Dim, new RectangleF(228, 391, 244, 20), false, StringAlignment.Center);
+                    Write(g, "Your headset controls this account", 13, Dim, new RectangleF(488, 391, 244, 20), false, StringAlignment.Center);
+                }
             }
             else if (tab == 1)
             {
                 using (var p = Round(new RectangleF(228, 80, 504, 72), 22)) using (var b = new SolidBrush(Color.FromArgb(105, 0, 0, 0))) g.FillPath(b, p);
                 bool on = bot != null && bot.On, linked = running && on && bot.Doing.StartsWith("Controlled");
-                string now = bot == null ? "Install BepInEx first" : !on ? "The bot is off" : !installer.Installed ? "HyperViper isn't installed yet" : !installer.UpToDate ? "HyperViper needs an update" : !running ? "The game isn't running" : linked ? "Linked to your headset" : bot.Doing == "" ? "Waiting for the menu" : bot.Doing;
-                string next = bot == null ? "The Launch page helps you" : !on ? "Switch it on to link your headset" : !installer.UpToDate ? "Use the button on the Launch page" : !running ? "Start it on the Launch page" : linked ? bot.Doing.Replace("Controlled: ", "Doing: ") : "Open the Bot tab on your headset";
+                string now = bot == null ? "Install BepInEx first" : !on ? "The bot is off" : !installer.Has(Kind.Bot) ? "The Bot Remote isn't in the game" : !installer.UpToDate ? "The Bot Remote needs an update" : !running ? "The game isn't running" : linked ? "Linked to your headset" : bot.Doing == "" ? "Waiting for the menu" : bot.Doing;
+                string next = bot == null ? "The Launch page helps you" : !on ? "Switch it on to link your headset" : !installer.Has(Kind.Bot) || !installer.UpToDate || !running ? "Press Launch Bot Remote on the Launch page" : linked ? bot.Doing.Replace("Controlled: ", "Doing: ") : "Open the Bot tab on your headset";
                 Light(g, 94, linked, now, next);
                 Fill(g, new RectangleF(228, 236, 308, 62), 18, Color.FromArgb(8, 4, 14), Color.FromArgb(8, 4, 14));
                 string code = bot == null || bot.Code == "" ? "Switch it on" : showCode ? bot.Code : "\u2022\u2022\u2022\u2022";
@@ -248,9 +257,9 @@ namespace HyperViper.Steam
             else if (tab == 2)
             {
                 using (var p = Round(new RectangleF(228, 84, 504, 148), 22)) using (var b = new SolidBrush(Color.FromArgb(105, 0, 0, 0))) g.FillPath(b, p);
-                Light(g, 104, !asking && newer == null && trouble == "", asking ? "Looking for a new version" : trouble != "" ? "Couldn't check" : newer != null ? "Version " + newer.Version + " is ready" : "You have the newest version", "You have version " + updater.Mine);
-                Light(g, 166, installer.UpToDate, installer.UpToDate ? "The menu in the game is up to date" : installer.Installed ? "The menu in the game needs an update" : "The menu isn't in the game yet", installer.UpToDate ? "It matches this launcher" : "Use the button on the Launch page");
-                Write(g, trouble != "" ? trouble : "The launcher starts again by itself and updates the menu in the game too. Only real HyperViper updates are accepted.", 14, trouble != "" ? Red : Dim, new RectangleF(228, 346, 504, 56));
+                Light(g, 104, !asking && newer == null && trouble == "", asking ? "Looking for a new build" : trouble != "" ? "Couldn't check" : newer != null ? "Build " + newer.Build + " is ready" : "You have the newest build", "You have build " + build);
+                Light(g, 166, installer.UpToDate, installer.UpToDate ? "The " + ModName(installer.Now) + " in the game is up to date" : installer.Installed ? "The " + ModName(installer.Now) + " in the game needs an update" : "HyperViper isn't in the game yet", installer.UpToDate ? "It matches this launcher" : "Launch it from the Launch page");
+                Write(g, trouble != "" ? trouble : "The launcher starts again by itself and updates what is in the game too. Only real HyperViper updates are accepted.", 14, trouble != "" ? Red : Dim, new RectangleF(228, 346, 504, 56));
             }
             else
             {
@@ -263,17 +272,17 @@ namespace HyperViper.Steam
                 var c = s.Main || s.Chosen ? Purple : Color.FromArgb(62, 44, 92); if (!s.Enabled) c = Color.FromArgb(38, 30, 54);
                 if (s.Main) for (int i = 4; i > 0; i--) using (var p = Round(RectangleF.Inflate(r, i * 2, i * 2), 26)) using (var b = new SolidBrush(Color.FromArgb((int)(10 + 14 * s.Glow), Purple))) g.FillPath(b, p);
                 if (s.Main || s.Chosen || tab > 0 && s.At.X > 200 || s.Glow > 0.01f) Fill(g, r, s.Main ? 24 : 15, Mix(c, Color.White, 0.16f * s.Glow), Mix(c, Color.Black, 0.45f - 0.15f * s.Glow));
-                Write(g, s.Text, s.Main ? 25 : 16, s.Enabled ? Words : Color.FromArgb(110, 98, 130), s.At.X < 200 ? new RectangleF(r.X + 16, r.Y, r.Width - 16, r.Height) : r, s.Main || s.Chosen, s.At.X < 200 ? StringAlignment.Near : StringAlignment.Center, StringAlignment.Center);
+                Write(g, s.Text, s.Main ? s.At.Width < 300 ? 20 : 25 : 16, s.Enabled ? Words : Color.FromArgb(110, 98, 130), s.At.X < 200 ? new RectangleF(r.X + 16, r.Y, r.Width - 16, r.Height) : r, s.Main || s.Chosen, s.At.X < 200 ? StringAlignment.Near : StringAlignment.Center, StringAlignment.Center);
             }
             if (newer != null && !asking) using (var b = new SolidBrush(Green)) g.FillEllipse(b, 154, 217, 10, 10);  // there is something on the Update page
-            if (message != "") Write(g, message, 14, bad ? Red : Dim, new RectangleF(228, 410, 504, 44), false, StringAlignment.Center, StringAlignment.Center);
+            if (message != "") Write(g, message, 14, bad ? Red : Dim, new RectangleF(228, 416, 504, 44), false, StringAlignment.Center, StringAlignment.Center);
         }
 
         // ---- For the build: pictures of the window, and the icon ----
         void Picture(string file, int page)
         {
             if (page == 1) { Look(); bot = new BotSettings(Path.Combine(Path.GetTempPath(), "hyperviper-example")); bot.Switch(true); showCode = true; }
-            newer = page == 4 ? new Update { Version = new Version(updater.Mine.Major, updater.Mine.Minor + 1) } : null; tab = page == 4 ? 2 : page; message = ""; Arrange();
+            newer = page == 4 ? new Update { Version = updater.Mine, Build = "0a1b2c3" } : null; tab = page == 4 ? 2 : page; message = ""; Arrange();
             using (var b = new Bitmap(1520, 940)) { using (var g = Graphics.FromImage(b)) { g.ScaleTransform(2, 2); DrawAll(g); } b.Save(file, ImageFormat.Png); }
         }
         [STAThread]

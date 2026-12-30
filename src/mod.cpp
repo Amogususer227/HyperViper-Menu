@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "about.hpp"
@@ -23,6 +24,9 @@
 #include "mods.hpp"
 #include "rig.hpp"
 #include "sound.hpp"
+#ifdef HV_STEAM
+#include "steam.hpp"
+#endif
 
 namespace {
 
@@ -572,8 +576,9 @@ void search(bool on, Frame const& f) {
     view.grow();
 }
 
+bool onScreen = false;  // the Steam version's window with a mouse is open
 void askForCode(Frame const& f) {
-    if (!menuSettings.imgui || !game::has(game::Need::Panel)) search(true, f);
+    if (!onScreen) if (!menuSettings.imgui || !game::has(game::Need::Panel)) search(true, f);
     query.clear();
     about = nullptr;
     coding = true, wrongCode = false;
@@ -647,6 +652,11 @@ void onButton(int button, bool left, Frame& f) {
     view.dirty = keyboard.dirty = true;
 }
 
+imgui_menu::Picture const& letters() {
+    static imgui_menu::Picture once = imgui_menu::start();
+    return once;
+}
+
 // The ImGui Menu: a window that floats in front of you. You point at it with the hand that doesn't open it.
 class Window {
 public:
@@ -656,8 +666,8 @@ public:
     // Made before it's needed, so it opens the moment you press the button.
     void prepare() {
         if (failed_ || panel_.alive()) return;
-        static imgui_menu::Picture letters = imgui_menu::start();
-        failed_ = !panel_.create(letters.pixels, letters.width, letters.height);
+        auto& picture = letters();
+        failed_ = !panel_.create(picture.pixels, picture.width, picture.height);
         if (failed_) LOGE("couldn't make the ImGui Menu, so the normal one is used");
         else panel_.setVisible(false);
     }
@@ -698,7 +708,31 @@ public:
         drawn_ = f.time;
         imgui_menu::mesh(shape_);
         panel_.setMesh(shape_);
-        bool left = menuSettings.rightHand;
+        obey(did, mods, view.asking, menuSettings.rightHand, f);
+    }
+
+    // The same window flat on the screen, for a mouse and a keyboard
+#ifdef HV_STEAM
+    void onScreenFrame(Frame& f) {
+        letters();  // starts the drawing, if this is the first time
+        auto& d = steam::desktop;
+        std::vector<Mod*> mods;
+        auto view = describe(f, mods);
+        steam::typing = view.searching;
+        steam::overMenu = d.mouseOn;
+        imgui_menu::Pointer pointer{d.mouseOn != 0, d.mouseX, d.mouseY, d.mouseDown != 0, d.scroll};
+        view.asking = asking && !steam::typing;
+        auto did = imgui_menu::draw(pointer, view, f.dt);
+        if (view.searching && d.typed && did.tab < 0 && did.row < 0 && !did.key) did.key = static_cast<char>(d.typed);
+        imgui_menu::mesh(shape_);
+        obey(did, mods, view.asking, false, f);
+    }
+    void leaveScreen() { coding = steam::typing = steam::overMenu = false; about = nullptr; query.clear(); }
+    game::PanelMesh const& shape() const { return shape_; }
+#endif
+
+private:
+    void obey(imgui_menu::Clicked const& did, std::vector<Mod*> const& mods, bool reading, bool left, Frame& f) {
         if (did.tab >= 0) {
             tab_ = did.tab;
             about = nullptr;
@@ -720,13 +754,12 @@ public:
             else if (auto found = foundMods(); !found.empty()) pressMod(*found[0], f);
         } else if (did.row >= 0 && did.row < static_cast<int>(mods.size())) {
             auto* mod = mods[static_cast<size_t>(did.row)];
-            if (view.asking && !about) about = mod;
+            if (reading && !about) about = mod;
             else if (!pressMod(*mod, f)) return;
             feedback(left);
         }
     }
 
-private:
     Pose at(Frame const& f) const { return {f.pos + place_.pos, place_.rot}; }
     void putHere(Frame const& f) {
         Vec3 ahead = flat(forward(f.head.rot));
@@ -800,9 +833,10 @@ private:
             v.searching = false;  // no keyboard on this page
         } else if (v.searching) mods = foundMods();
         else {
+            auto inHand = nav;  // the menu in your hand stays where it was
             nav.category = categoryAt(tab_);
             mods = openMods();
-            nav.back();
+            nav = inHand;
         }
         for (auto* m : mods) {
             imgui_menu::Row r;
@@ -852,6 +886,16 @@ void updateMenu(Frame& f) {
     static std::string botStatus;
     if (botStatus != bot::status()) botStatus = bot::status(), view.dirty = true;
     static bool windowed = menuSettings.imgui;
+#ifdef HV_STEAM
+    if (int key = std::exchange(steam::desktop.toggle, 0); key == 2 || (key == 1 && !steam::typing)) {
+        onScreen = !onScreen;
+        if (searching) search(false, f);
+        if (view.open()) view.close();
+        window.close();
+        window.leaveScreen();
+    }
+    if (onScreen) { menuOpen = true; window.onScreenFrame(f); return; }
+#endif
     if (menuSettings.imgui && window.usable()) {
         if (searching) search(false, f);
         if (view.open()) { view.close(); about = nullptr; }
@@ -914,6 +958,13 @@ static double seconds() {
 
 void beforeMovement() { beforeMovement(seconds()); }
 // The game's own folders, which stay when the game closes or the mod is updated.
+#ifdef HV_STEAM
+static std::string folder;
+void setSaveFolder(char const* f) { folder = f; }
+static std::string saveFile() { return folder + "/hyperviper-steam-menu.txt"; }
+imgui_menu::Picture const& menuLetters() { return letters(); }
+game::PanelMesh const* screenMenu() { return onScreen ? &window.shape() : nullptr; }
+#else
 static std::string saveFile() {
     for (std::string dir : {"/sdcard/Android/data/com.AnotherAxiom.GorillaTag/files",
                             "/data/data/com.AnotherAxiom.GorillaTag/files"})
@@ -921,6 +972,7 @@ static std::string saveFile() {
     LOGE("nowhere to save settings");
     return "";
 }
+#endif
 
 void modFrame() {
     static bool loaded = false;
@@ -982,6 +1034,10 @@ void modFrame(double now) {
     game::watchRig(beforeRig, afterRig, beforeBend);
     Frame f{*in, was, *head, *left, *right, game::velocity(), game::position(), dt, now};
     was = *in;
+#ifdef HV_STEAM
+    steam::aim(f.right);
+    if (active && steam::desktop.turn != 0 && !steam::typing) game::turn(steam::desktop.turn);
+#endif
     Vec3 vel = f.vel, pos = f.pos;
 
     updateMenu(f);

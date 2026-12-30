@@ -23,6 +23,9 @@ std::unordered_map<std::string_view, Text> const& texts() {
         // ---- Fly ----
         {"Fly [A]", {"Flies the way you look.", "Hold A to fly and let go to stop. Fly Speed sets how fast."}},
         {"Trigger Fly [RT]", {"Flies the way you look.", "Hold right trigger to fly. Fly Speed sets how fast."}},
+#ifdef HV_STEAM
+        {"Keyboard Fly [W A S D]", {"Flies with the keyboard, and holds you still in the air when you let go.", "W A S D to fly, Space for up, Ctrl for down. Hold Shift to go faster."}},
+#endif
         {"Joystick Fly [LS]", {"Flies with the stick, in the direction you look.", "Push left stick forward, back or to a side. Look up or down to climb or dive."}},
         {"Hand Fly [RG]", {"Flies where your right hand points.", "Point your right hand and hold right grip."}},
         {"Superman [Both Grips]", {"Flies towards your outstretched hands, faster than normal fly.", "Reach both hands where you want to go and hold both grips."}},

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Finds the game and puts HyperViper in it. It only ever writes or deletes HyperViper's own files.
+// Finds the game and puts one of HyperViper's two mods in it: the Steam Menu or the Bot Remote. They take each other's
+// place, so the game never loads both. It only ever writes or deletes HyperViper's own files.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -9,12 +10,15 @@ using System.Text.RegularExpressions;
 
 namespace HyperViper.Steam
 {
+    public enum Kind { Menu, Bot }
+
     public sealed class Installer
     {
         public const string AppId = "1533390", Exe = "Gorilla Tag.exe";
-        readonly byte[] menu;
+        readonly byte[] bot, menu, native;
         public string Game { get; private set; }
-        public Installer(byte[] menu) { this.menu = menu; }
+        // The bot is one file. The menu is a small one that loads a big one
+        public Installer(byte[] bot, byte[] menu, byte[] native) { this.bot = bot; this.menu = menu; this.native = native; }
 
         public static bool IsGame(string folder)
         {
@@ -48,29 +52,39 @@ namespace HyperViper.Steam
 
         public bool HasBepInEx => Game != null && File.Exists(Path.Combine(Game, "BepInEx", "core", "BepInEx.dll")) && File.Exists(Path.Combine(Game, "winhttp.dll"));
         public string Target => Path.Combine(Game, "BepInEx", "plugins", "HyperViper", "HyperViper.dll");
-        public bool Installed => Game != null && File.Exists(Target);
-        public bool UpToDate
+        public string Native => Path.Combine(Game, "BepInEx", "plugins", "HyperViper", "HyperViper.native");
+        public bool Installed => Game != null && (File.Exists(Target) || File.Exists(Native));
+        // The one that is in the game, also if it is an old version
+        public Kind Now => Game != null && File.Exists(Native) ? Kind.Menu : Kind.Bot;
+        public bool Has(Kind kind) => Installed && Now == kind;
+        public bool UpToDate => Ready(Now);
+        public bool Ready(Kind kind)
         {
-            get
-            {
-                try { return Installed && Hash(File.ReadAllBytes(Target)) == Hash(menu); } catch (IOException) { return false; }
-            }
+            try { return Has(kind) && Same(Target, kind == Kind.Menu ? menu : bot) && (kind == Kind.Bot || Same(Native, native)); }
+            catch (IOException) { return false; }
         }
+        static bool Same(string file, byte[] with) => File.Exists(file) && new FileInfo(file).Length == with.Length && Hash(File.ReadAllBytes(file)) == Hash(with);
         static string Hash(byte[] b) { using (var s = SHA256.Create()) return BitConverter.ToString(s.ComputeHash(b)); }
 
         // First next to it and then in its place, so there is never half a file
-        public void Install()
+        public void Install(Kind kind)
         {
             if (!HasBepInEx) throw new InvalidOperationException("BepInEx isn't installed in the game yet.");
             Directory.CreateDirectory(Path.GetDirectoryName(Target));
-            string part = Target + ".new";
-            File.WriteAllBytes(part, menu);
-            if (File.Exists(Target)) File.Replace(part, Target, null); else File.Move(part, Target);
+            if (kind == Kind.Menu) { Put(Native, native); Put(Target, menu); }
+            else { File.Delete(Native); Put(Target, bot); }
+        }
+        static void Put(string file, byte[] what)
+        {
+            if (Same(file, what)) return;
+            string part = file + ".new";
+            File.WriteAllBytes(part, what);
+            if (File.Exists(file)) File.Replace(part, file, null); else File.Move(part, file);
         }
         public void Remove()
         {
             if (!Installed) return;
-            File.Delete(Target);
+            File.Delete(Target); File.Delete(Native);
             string folder = Path.GetDirectoryName(Target);
             if (!Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
         }

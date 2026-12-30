@@ -19,7 +19,7 @@ static class UpdaterTests
         {
             try { u.Read(b); check(false, what + " is accepted"); } catch (IOException e) { check(e.Message.Contains(why), what + ": " + e.Message); }
         }
-        var got = u.Read(good); check(got.Version == new Version(1, 10) && got.Launcher.SequenceEqual(F("launcher")), "a real update");
+        var got = u.Read(good); check(got.Version == new Version(1, 10) && got.Launcher.SequenceEqual(F("launcher")) && got.Build == "12ab34c", "a real update"); check(u.Read(F("many1")).Build == "?", "a build number from nowhere");
         for (int i = 0; i < 60; i++) check(u.Read(F("many" + i)).Version.Minor == i, "signature " + i);  // some have shorter numbers in them
         Refused(F("stranger"), "Blocked", "another key"); Refused(F("menu"), "Blocked", "the headset's update"); Refused(F("words"), "Blocked", "a signed line of another kind");
         Refused(good.Take(good.Length - 1).ToArray(), "damaged", "half a download"); Refused(new byte[0], "couldn't be read", "nothing"); Refused(Encoding.ASCII.GetBytes("<html>\n\nno"), "Blocked", "a web page");

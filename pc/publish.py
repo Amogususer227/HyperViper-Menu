@@ -2,7 +2,7 @@
 """Publishes the current build and its source to a public GitHub repository.
 
   branch "updates": update.bin (manifest line, signature line, then the zip), the launcher APK, and steam-update.bin,
-                    which is the same for the Steam launcher if it was built here with steam/build.py
+                    the Steam launcher of the same build, if steam/build.py was ever run here
   branch "main":    the source code, so the repository always matches the newest build
 
 Git does the signing in: its own window opens in the browser the first time. Nothing here sees a password.
@@ -48,48 +48,48 @@ def public_numbers(key):
     return n.x.to_bytes(32, "big") + n.y.to_bytes(32, "big")
 
 
-def steam_version(root):
-    text = (root / "steam/version.txt").read_text().strip()
-    if not re.fullmatch(r"\d{1,4}\.\d{1,4}", text):
-        raise PublishError("steam/version.txt has to look like 1.2")
-    return text
+def steam_order(built):
+    """Which build is newer, in the form launchers up to 1.1 expect: days since 2026 and the minute of that day."""
+    minutes = int(built - 1767225600) // 60
+    return f"{minutes // 1440}.{minutes % 1440}"
 
 
-def steam_fingerprint(root):
-    h = hashlib.sha256()
-    for f in [root / "steam/build.py", root / "steam/version.txt", *sorted((root / "steam/launcher").iterdir()), *sorted((root / "steam/plugin").iterdir())]:
-        h.update(f"{f.name}\0{f.stat().st_size}\0".encode() + f.read_bytes())
-    return h.hexdigest()
-
-
-def sign_steam(key, version, exe):
-    line = f"HyperViperSteam {version} {len(exe)} {hashlib.sha256(exe).hexdigest()}"
+def sign_steam(key, order, exe):
+    line = f"HyperViperSteam {order} {len(exe)} {hashlib.sha256(exe).hexdigest()}"
     return f"{line}\n{base64.b64encode(key.sign(line.encode(), ec.ECDSA(hashes.SHA256()))).decode()}\n".encode() + exe
 
 
-def steam_update(root, key, log):
-    """The Steam launcher's update, or nothing if it was never built here. The published one then stays."""
-    folder = root / "build/steam"
-    try:
-        exe, stamp = (folder / "HyperViper Steam Launcher.exe").read_bytes(), (folder / "built-from.txt").read_text()
-    except OSError:
+def build_steam(root):
+    r = subprocess.run([sys.executable, "-B", str(root / "steam/build.py")], capture_output=True, text=True, errors="replace", creationflags=hv.NO_WINDOW)
+    if r.returncode:
+        lines = (r.stdout + r.stderr).strip().splitlines()
+        raise PublishError(f"Not published: the Steam launcher couldn't be built, so it wouldn't match. {lines[-1] if lines else ''}")
+
+
+def steam_update(builder, log):
+    """The Steam launcher of the same build, or nothing if it was never built here. The published one then stays."""
+    folder, build = builder.root / "build/steam", builder.manifest.split()
+    exe, stamp = folder / "HyperViper Steam Launcher.exe", folder / "built-from.txt"
+    if not exe.is_file():
+        log("The Steam launcher was never built here, so the public one stays.")
         return {}
-    if stamp != steam_fingerprint(root):
-        raise PublishError("The Steam launcher was changed after it was built. Run: python steam/build.py")
-    version = steam_version(root)
+    if not stamp.is_file() or stamp.read_text() != builder.tried:
+        log(f"Building the Steam launcher {build[0]}...")
+        build_steam(builder.root)
+        if stamp.read_text() != builder.tried:
+            raise PublishError("The code changed while it was being built. Try again.")
+    data, order = exe.read_bytes(), steam_order(int(build[1]))
     try:
-        last = (root / "build/github-updates" / STEAM).read_bytes()
+        last = (builder.root / "build/github-updates" / STEAM).read_bytes()
         old = last.split(b"\n", 1)[0].decode().split()
     except OSError:
-        log(f"Steam launcher {version}")
-        return {STEAM: sign_steam(key, version, exe)}
-    if old[3] == hashlib.sha256(exe).hexdigest():
+        return {STEAM: sign_steam(builder.key, order, data)}
+    if old[3] == hashlib.sha256(data).hexdigest():
         return {STEAM: last}
     number = lambda v: [int(x) for x in v.split(".")]
-    if number(version) <= number(old[1]):
-        raise PublishError(f"Version {old[1]} of the Steam launcher is already public. Put a higher number in steam/version.txt and build it again.")
-    log(f"Steam launcher {version}")
-    return {STEAM: sign_steam(key, version, exe)}
+    if number(order) <= number(old[1]):
+        raise PublishError("The public Steam launcher is newer than this one. Change something, or wait a minute and build again.")
+    return {STEAM: sign_steam(builder.key, order, data)}
 
 
 def shared_files(root):
@@ -120,7 +120,7 @@ def publish(builder, name, log=print, apk=None, remote=None):
         manifest, signature, data = builder.manifest, builder.signature, builder.zip
         source = dict(shared_files(builder.root))
     build = {"update.bin": f"{manifest}\n{signature}\n".encode() + data}
-    build.update(steam_update(builder.root, builder.key, log))
+    build.update(steam_update(builder, log))
     if apk:
         build["HyperViper-Launcher.apk"] = Path(apk).read_bytes()
     check_private({**source, **build})

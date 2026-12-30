@@ -22,9 +22,17 @@ folder = exe.with_name("updates")
 folder.mkdir()
 key, stranger = (ec.generate_private_key(ec.SECP256R1()) for _ in range(2))
 sign = lambda line: f"{line}\n{base64.b64encode(key.sign(line.encode(), ec.ECDSA(hashes.SHA256()))).decode()}\n".encode() + b"new"
-files = {"key": publish.public_numbers(key), "launcher": b"new launcher\n" * 9, "good": publish.sign_steam(key, "1.10", b"new launcher\n" * 9),
+files = {"key": publish.public_numbers(key), "launcher": b"new launcher\nHyperViperBuild:12ab34c\n", "good": publish.sign_steam(key, "1.10", b"new launcher\nHyperViperBuild:12ab34c\n"),
          "stranger": publish.sign_steam(stranger, "1.10", b"new"), "words": sign("hello"), "menu": sign(f"abcdef0 1767225600 3 {hashlib.sha256(b'new').hexdigest()}"),
          **{f"many{i}": publish.sign_steam(key, f"1.{i}", b"new") for i in range(60)}}
 for n, data in files.items():
     (folder / n).write_bytes(data)
-sys.exit(subprocess.run([str(exe), str(folder), *([str(headset)] if headset.is_file() else [])]).returncode)
+failed = subprocess.run([str(exe), str(folder), *([str(headset)] if headset.is_file() else [])]).returncode
+# The Steam Menu with the script engine and the files of your own copy of the game, which isn't started
+menu = build.OUT / "menu/HyperViper.native"
+if headset.is_file() and menu.is_file() and build.GAME.is_dir():
+    probe, engine = exe.with_name("Probe.dll"), exe.with_name("engine.exe")
+    build.compile("library", probe, [STEAM / "tests/Probe.cs"], [build.GAME / "Gorilla Tag_Data/Managed/mscorlib.dll"])
+    subprocess.run(["g++", "-std=c++20", "-O1", "-DHV_STEAM", "-static", f"-I{STEAM.parent / 'src'}", str(STEAM / "tests/engine.cpp"), str(STEAM.parent / "src/mono.cpp"), "-o", str(engine)], check=True)
+    failed |= subprocess.run([str(engine), str(build.GAME), str(menu), str(probe)], cwd=exe.parent).returncode
+sys.exit(failed)
