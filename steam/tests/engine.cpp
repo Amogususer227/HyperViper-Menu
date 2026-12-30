@@ -77,6 +77,33 @@ int main(int, char** argv) {
     get<void (*)(int)>(mono, "mono_gc_collect")(2);
     check("a kept object survives cleaning up", toString(keep.get()) == "kept");
     check("where an object is, the way Plugin.cs asks", unbox<intptr_t>(call(findMethod(c, "Address", {"System.Object"}), nullptr, {o})) == reinterpret_cast<intptr_t>(o));
+    // A note on one of the game's real players, the way game.cpp shares it, starting from the player itself
+    load("Photon3Unity3D"), load("PhotonRealtime");
+    {
+        auto* type = findClass("PhotonRealtime", "Photon.Realtime", "Player");
+        auto* player = type ? newObject(type) : nullptr;
+        int number = 1; bool local = true;
+        auto made = call(findAnyMethod(type, ".ctor", 4), player, {newString("me"), &number, &local, nullptr});
+        auto* c = classOf(player);
+        auto* slot = findField(c, "<CustomProperties>k__BackingField");
+        Il2CppObject* stored = nullptr;
+        if (made.ok) readField(player, slot, &stored);
+        auto* get = findAnyMethod(c, "get_CustomProperties", 0);
+        check("a real player and its notes", made.ok && stored && get && call(get, player).value == stored);
+        auto* t = classOf(stored);
+        auto* key = newString("HyperViper");
+        auto share = [&](char const* text) {
+            auto* note = newObject(t);
+            call(findMethod(t, ".ctor"), note);
+            call(findMethod(t, "set_Item", {"System.Object", "System.Object"}), note, {key, text ? newString(text) : nullptr});
+            return call(findAnyMethod(c, "SetCustomProperties", 3), player, {note, nullptr, nullptr}).ok;
+        };
+        auto read = [&] { return call(findMethod(t, "get_Item", {"System.Object"}), stored, {key}).value; };
+        bool shared = share("1;0"); auto* there = read();
+        check("a note is shared and read", shared && there && classOf(there) == classOf(key) && toString(there) == "1;0");
+        check("a note is taken away", share(nullptr) && !read());
+        check("names of what is there", methodNames(c).find(" SetCustomProperties") != std::string::npos);
+    }
     // Frames before there is a player, as while the game is loading
     auto frame = [&](char const* n) { get<void (*)()>(native, n)(); };
     for (int i = 0; i < 100; i++) for (auto* n : {"hv_before", "hv_bend_before", "hv_bend_after", "hv_after"}) frame(n);

@@ -106,6 +106,13 @@ Il2CppClass* findClassAnywhere(char const* image, char const* ns, char const* na
         if (auto* c = api.class_from_name(api.assembly_get_image(assemblies[i]), ns, name)) return api.runtime_class_init(c), c;
     return nullptr;
 }
+std::string methodNames(Il2CppClass* c) {
+    if (!c) return "no such class";
+    std::string all = std::string(api.class_get_name(c)) + " has";
+    void* iter = nullptr;
+    while (auto* m = api.class_get_methods(c, &iter)) all += std::string(" ") + api.method_get_name(m);
+    return all;
+}
 MethodInfo const* findAnyMethod(Il2CppClass* c, char const* name, unsigned params) {
     for (auto* k = c; k; k = api.class_get_parent(k)) {
         void* iter = nullptr;

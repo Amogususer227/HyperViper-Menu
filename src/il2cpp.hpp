@@ -30,6 +30,7 @@ Il2CppClass* findClass(char const* image, char const* ns, char const* name);
 Il2CppClass* findClassAnywhere(char const* image, char const* ns, char const* name);  // starts in that one
 // `params` are full type names, e.g. {"UnityEngine.Vector3"}. They pick the right overload.
 // With this many parameters of any kind, for when their names differ between versions of the game
+std::string methodNames(Il2CppClass* c);  // to tell what a different version of the game has
 MethodInfo const* findAnyMethod(Il2CppClass* c, char const* name, unsigned params);
 MethodInfo const* findMethod(Il2CppClass* c, char const* name,
                              std::initializer_list<std::string_view> params = {});

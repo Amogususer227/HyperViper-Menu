@@ -526,6 +526,11 @@ About aboutMod(Mod const& mod) {
     About a{found == texts().end() ? "" : found->second.what, ""};
     a.how = found == texts().end() || !found->second.how ? usual(mod) : found->second.how;
     if (mod.need == game::Need::Rig && mod.kind == Mod::Toggle) a.what += " Others see it too.";
+    if (mod.name == "Hide From Menu Users")
+        if (auto* gone = game::othersMissing()) {
+            a.what = std::string("Sharing can't start, because the menu can't find ") + gone + ".";
+            a.how = "Please send a picture of this. " + game::othersDetails().substr(0, 420) + ".";
+        }
     auto among = [&mod](auto const& names) { return std::find(names.begin(), names.end(), mod.name) != names.end(); };
     if (among(Visuals::kNames) || among(Effects::kNames)) {
         for (std::string_view alone : {" Only you see it.", " Only you see them."})

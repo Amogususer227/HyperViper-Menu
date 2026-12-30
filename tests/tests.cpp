@@ -113,6 +113,7 @@ std::vector<Note> notes() {
 }
 Color monkeyColor(int who) { if (who != kMe) return {0.1f, 0.9f, 0.2f, 1}; return {0.75f, 0.42f, 0.25f, 1}; }
 char const* othersMissing() { return sim::missing.contains(Need::Others) ? "PostTick" : nullptr; }
+std::string othersDetails() { return othersMissing() ? "Player has get_Other" : ""; }
 int othersAround() { return static_cast<int>(sim::players.size()); }
 std::string nickname() { return "MONKE"; }
 float worldGravity() { return -9.81f; }
@@ -2905,6 +2906,7 @@ static void testOthers() {
     sim::missing.insert(game::Need::Others);
     frames(2);
     CHECK(othersStatus() == "HyperViper users: can't find PostTick");
+    CHECK(aboutMod(modNamed("Hide From Menu Users")).how.find("get_Other") != std::string::npos);
     sim::missing.erase(game::Need::Others);
     sim::missing = {game::Need::Body, game::Need::Models, game::Need::Rig, game::Need::Hide, game::Need::Voice, game::Need::Panel};
     someone(9, {0, 0, 3}).note = "1;7f,0,2,0,0,0,0,0,72;1,1,0,0,0,0,0,0,0,1,-1,0;" + writeNote({}, m).substr(writeNote({}, m).rfind(';') + 1);

@@ -73,7 +73,9 @@ bool monkeyHidden = false;
 M rigPerson, netRef, photonActor;
 C punPlayer;
 M photonMe, photonRoom, roomPlayer, playerNotes, playerSetNotes, tableCtor, tableGet, tableSet;
-C tableClass;
+C tableClass, playerClass;
+F playerNotesField;
+M setMyNotes;  // PhotonNetwork's own way, for you only
 constexpr auto kNote = "HyperViper";
 M getCosmetics, photonName, photonPing, physicsGravity, timeGetScale;
 C windClass;
@@ -153,6 +155,21 @@ template <class T>
 void fill(Il2CppObject* array, std::vector<T> const& from) { std::memcpy(il2cpp::arrayData(array), from.data(), from.size() * sizeof(T)); }
 
 // Everything the ImGui Menu is drawn with. Without it, only that setting is lost.
+// Where a player's notes are, by the class of the player
+void findNotes(C player) {
+    using il2cpp::findAnyMethod;
+    playerNotes = findAnyMethod(player, "get_CustomProperties", 0);
+    if (!playerNotes) playerNotesField = il2cpp::findField(player, "<CustomProperties>k__BackingField");
+    playerSetNotes = findAnyMethod(player, "SetCustomProperties", 3);
+}
+void findTable(C table) {
+    using il2cpp::findMethod;
+    tableClass = table;
+    tableCtor = findMethod(table, ".ctor");
+    tableGet = findMethod(table, "get_Item", {"System.Object"});
+    tableSet = findMethod(table, "set_Item", {"System.Object", "System.Object"});
+    if (!tableSet) tableSet = il2cpp::findAnyMethod(table, "Add", 2);
+}
 bool findPanel() {
     using il2cpp::findClass, il2cpp::findMethod;
     constexpr auto INT = "System.Int32", BOOL = "System.Boolean";
@@ -418,18 +435,13 @@ bool init() {
     punPlayer = findClassAnywhere(kGame, "", "PunNetPlayer");
     netRef = findMethod(punPlayer, "get_PlayerRef");
     photonActor = findMethod(someone, "get_ActorNumber");
-    tableClass = findClassAnywhere("Photon3Unity3D", "ExitGames.Client.Photon", "Hashtable");
-    constexpr auto TABLE = "ExitGames.Client.Photon.Hashtable";
+    findTable(findClassAnywhere("Photon3Unity3D", "ExitGames.Client.Photon", "Hashtable"));
     photonMe = findMethod(photon, "get_LocalPlayer");
     photonRoom = findMethod(photon, "get_CurrentRoom");
     roomPlayer = findMethod(findClassAnywhere("PhotonRealtime", "Photon.Realtime", "Room"), "GetPlayer", {INT, BOOL});
-    playerNotes = findMethod(someone, "get_CustomProperties");
-    playerSetNotes = findMethod(someone, "SetCustomProperties", {TABLE, TABLE, "Photon.Realtime.WebFlags"});
-    if (!playerSetNotes) playerSetNotes = findAnyMethod(someone, "SetCustomProperties", 3);
-    tableCtor = findMethod(tableClass, ".ctor");
-    tableGet = findMethod(tableClass, "get_Item", {"System.Object"});
-    tableSet = findMethod(tableClass, "set_Item", {"System.Object", "System.Object"});
-    if (!tableSet) tableSet = findAnyMethod(tableClass, "Add", 2);
+    playerClass = someone;
+    setMyNotes = findAnyMethod(photon, "SetPlayerCustomProperties", 1);
+    findNotes(someone);
     physicsGravity = findMethod(physics, "get_gravity");
     timeGetScale = findMethod(time, "get_timeScale");
     windClass = findClass(kGame, "", "ForceVolume");
@@ -447,7 +459,10 @@ bool init() {
 MethodInfo const* updateMethod() { return playerUpdate; }
 
 static bool posesKnown() { return localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget; }
+static void learnNotes();
+static bool notesKnown() { return (playerNotes || playerNotesField) && (playerSetNotes || setMyNotes) && tableClass && tableCtor && tableGet && tableSet; }
 char const* othersMissing() {
+    if (!notesKnown()) learnNotes();
     if (!localRig) return "VRRig";
     if (!posesKnown()) return "rigTarget";
     if (!has(Need::Rig) && !findAll1 && !findAll2 && !findAll3) return "PostTick";
@@ -455,8 +470,8 @@ char const* othersMissing() {
     if (!playerActor && !(netRef && photonActor)) return "ActorNumber";
     if (!netRef && !(photonRoom && roomPlayer)) return "GetPlayer";
     if (!photonMe && !netRef) return "LocalPlayer";
-    if (!playerNotes) return "CustomProperties";
-    if (!playerSetNotes) return "SetCustomProperties";
+    if (!playerNotes && !playerNotesField) return "CustomProperties";
+    if (!playerSetNotes && !setMyNotes) return "SetCustomProperties";
     if (!tableClass || !tableCtor) return "Hashtable";
     if (!tableGet) return "get_Item";
     if (!tableSet) return "set_Item";
@@ -1443,8 +1458,12 @@ Il2CppObject* myself() {
     auto* r = me ? nullptr : singleton(localRig);
     return r ? photonOf(r) : me;
 }
+Il2CppObject* tableOf(Il2CppObject* person) {
+    if (!person) return nullptr;
+    return playerNotes ? call(playerNotes, person) : field<Il2CppObject*>(person, playerNotesField);
+}
 std::string noteOf(Il2CppObject* person) {
-    auto* table = person ? call(playerNotes, person) : nullptr;
+    auto* table = tableOf(person);
     auto* key = il2cpp::newString(kNote);
     auto* value = table ? call(tableGet, table, key) : nullptr;
     // Anyone can put anything there, so make sure it is text
@@ -1452,6 +1471,20 @@ std::string noteOf(Il2CppObject* person) {
     return il2cpp::toString(value);
 }
 }  // namespace
+// The classes couldn't be found by their names, so look at what the game really uses
+static void learnNotes() {
+    static int waited = 0;
+    if (waited++ % 200) return;  // this is asked many times a frame
+    auto* me = myself();
+    if (!me) return;
+    static C seenBefore;
+    if (auto* c = il2cpp::classOf(me); c != seenBefore) seenBefore = playerClass = c, findNotes(c);
+    if (auto* table = tableOf(me); table && !(tableClass && tableCtor && tableGet && tableSet)) findTable(il2cpp::classOf(table));
+}
+std::string othersDetails() {
+    if (!othersMissing()) return "";
+    return il2cpp::methodNames(!playerNotes && !playerNotesField ? playerClass : !playerSetNotes && !setMyNotes ? playerClass : tableClass);
+}
 void shareNote(std::string const& note) {
     if (!has(Need::Others)) return;
     auto* me = myself();
@@ -1460,7 +1493,8 @@ void shareNote(std::string const& note) {
     if (!me || !table.get()) return;
     call(tableCtor, table.get());
     call(tableSet, table.get(), key.get(), note.empty() ? none : value.get());
-    call(playerSetNotes, me, table.get(), none, none);
+    if (playerSetNotes) call(playerSetNotes, me, table.get(), none, none);
+    else call(setMyNotes, nullptr, table.get());
 }
 std::string sharedNote() { return has(Need::Others) ? noteOf(myself()) : ""; }
 std::optional<Body> body(int who) {
