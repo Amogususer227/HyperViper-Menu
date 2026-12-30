@@ -27,8 +27,10 @@ struct Control {
     uint8_t buttons = 0;
     Vec2 stick;
     Pose body, head, left, right;
-    std::string room;  // where the bot should come to
+    std::string room;    // where the bot should come to
 };
+// Where the bot is and which player it is there
+struct Report { State state = kNone; int32_t actor = -1; std::string room; };
 struct Message { Type type; Session session; uint32_t number; Bytes content; };
 
 Key sha256(uint8_t const* data, size_t size);
@@ -49,7 +51,9 @@ public:
     void update(double now, double clock, Control const& c);
     void close();
     bool connected(double now) const { return now - heard_ < 1.5; }
-    State state(double now) const { return connected(now) ? state_ : kNone; }
+    State state(double now) const { return connected(now) ? report_.state : kNone; }
+    Report const& report() const { return report_; }
+    float delay() const { return delay_; }  // seconds from you to the bot
     bool failed() const { return failed_; }
 
 private:
@@ -62,7 +66,11 @@ private:
     uint32_t address_ = 0, sent_ = 0, last_ = 0;  // `address_` as it is on the wire
     uint16_t to_ = 0;
     double heard_ = -100, asked_ = -100, told_ = -100, tried_ = -100;
-    State state_ = kNone;
+    Report report_;
+    float delay_ = 0.02f;
+    struct Sent { uint32_t number = 0; double at = 0; };
+    std::array<Sent, 64> times_{};
+    size_t next_ = 0;
 };
 
 }  // namespace botlink

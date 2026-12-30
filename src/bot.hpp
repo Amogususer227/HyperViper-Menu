@@ -8,6 +8,7 @@
 namespace bot {
 Category category();
 void tick(Frame& f);          // after the mods, while they are allowed
+void posed(float dt);         // straight after the game placed your monkey
 void pause();                 // stops talking to it, so it stops too
 bool setCode(std::string const& code);  // false if it can't be a pairing code; empty forgets it
 std::string const& code();

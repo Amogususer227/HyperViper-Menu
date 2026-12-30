@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // How the headset you play on talks to the bot. Only a headset that knows the pairing code is listened to.
 //
-//   every message:  "HVB1"  type(1)  session(8)  number(4)  content  proof(16)
+//   every message:  "HVB2"  type(1)  session(8)  number(4)  content  proof(16)
 //   1 FIND     bot -> everyone at home, once a second until it is paired: "is my headset here?"
-//   2 CONTROL  headset -> bot, 30 times a second
-//   3 STATUS   bot -> headset, 5 times a second
+//   2 CONTROL  headset -> bot, every frame
+//   3 STATUS   bot -> headset, 5 times a second: state(1), its player number(4), the last CONTROL it got(4), its lobby
 //
 // The proof is an HMAC-SHA256 made with the code. The session is random each time the bot starts and numbers only go
 // up, so an old message can't be used again. The code itself is never sent.
@@ -42,17 +42,17 @@ namespace HyperViper
         public const byte Find = 1, Control = 2, Status = 3;
         const int Head = 17, Proof = 16;
         const string Letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";  // without the ones that look alike
-        static readonly byte[] Magic = Encoding.ASCII.GetBytes("HVB1");
+        static readonly byte[] Magic = Encoding.ASCII.GetBytes("HVB2");
 
         public static string NewCode()
         {
-            var bytes = Random(8); var code = new char[8];
-            for (int i = 0; i < 8; i++) code[i] = Letters[bytes[i] % Letters.Length];
+            var bytes = Random(4); var code = new char[4];
+            for (int i = 0; i < 4; i++) code[i] = Letters[bytes[i] % Letters.Length];
             return new string(code);
         }
         public static bool IsCode(string code)
         {
-            if (code == null || code.Length != 8) return false;
+            if (code == null || code.Length != 4) return false;
             foreach (char c in code) if (Letters.IndexOf(c) < 0) return false;
             return true;
         }
@@ -94,6 +94,13 @@ namespace HyperViper
             return true;
         }
 
+        // The headset times the way there and back with `echo`, and finds this monkey in its lobby with `player`
+        public static byte[] Report(byte state, int player, uint echo, string room)
+        {
+            var s = new MemoryStream(); var w = new BinaryWriter(s);
+            w.Write(state); w.Write(player); w.Write(echo); w.Write(Encoding.ASCII.GetBytes(room == null || room.Length > 30 ? "" : room));
+            return s.ToArray();
+        }
         public static byte[] Write(Control c)
         {
             var s = new MemoryStream(); var w = new BinaryWriter(s);
@@ -161,7 +168,7 @@ namespace HyperViper
         public bool Connected(double now) => Latest != null && now - heard < Lost;
 
         // Call it every frame
-        public void Update(double now, byte state)
+        public void Update(double now, byte state, int player = -1, string room = "")
         {
             if (socket == null) { if (now - asked > 5) { asked = now; Open(); } return; }
             for (int i = 0; i < 64; i++)
@@ -174,7 +181,7 @@ namespace HyperViper
             }
             if (headset != null && now - heard > Forget) { headset = null; Latest = null; }
             if (headset == null || !Connected(now)) { if (now - asked >= 1) { asked = now; Ask(); } }
-            if (headset != null && now - told >= 0.2) { told = now; Send(Wire.Status, new[] { state }, headset); }
+            if (headset != null && now - told >= 0.2) { told = now; Send(Wire.Status, Wire.Report(state, player, last, room), headset); }
         }
         void Take(byte[] m, IPEndPoint from, double now)
         {

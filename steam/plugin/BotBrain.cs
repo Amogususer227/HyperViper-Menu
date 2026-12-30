@@ -14,7 +14,7 @@ namespace HyperViper
 
     public sealed class BotBrain
     {
-        public const float Stand = 0.62f, Legs = 0.80f, Under = 0.45f, Fastest = 6;
+        public const float Stand = 0.62f, Fastest = 6;
         readonly IWorld world;
         Vector3 at, speed; float yaw, step, dance; bool started, jumped;
         BotMode mode = BotMode.Stop;
@@ -48,8 +48,9 @@ namespace HyperViper
             var push = Vector3.Transform(new Vector3(c.Stick.X, 0, c.Stick.Y), Yaw(look));
             switch (mode)
             {
-                case BotMode.Human: return Carry(you, Under, Legs, look, dt);
-                case BotMode.Ride: return Carry(you, 0.42f, Stand, look, dt);
+                // The headset works out the whole pose, so both of you use the same one: see src/legs.hpp
+                case BotMode.Human: return Place(you);
+                case BotMode.Ride: return Carry(you, 0.42f, dt);
                 case BotMode.Drive:
                     bool jump = (c.Buttons & Control.Jump) != 0;
                     Walk(push * 4.5f, jump && !jumped, false, dt); jumped = jump;
@@ -139,18 +140,18 @@ namespace HyperViper
             return Steps(body, Flat(speed), 0.24f, 0.10f, dt);
         }
         Vector3 before; bool carried;
-        // The bot holds you up: its arms are your legs
-        Monkey Carry(Monkey you, float under, float legs, float look, float dt)
+        // You sit on its back
+        Monkey Carry(Monkey you, float under, float dt)
         {
             var to = you.Body.At - Vector3.UnitY * under;
             var moved = carried && dt > 0 && (to - before).Length() < 3 ? (to - before) / dt : Vector3.Zero;
             before = to; carried = true;
             speed += (Flat(moved) - Flat(speed)) * Math.Min(1, 12 * dt); speed.Y = 0;
             at = to; yaw = Near(yaw + Near(YawOf(you.Body.Turn) - yaw) * Math.Min(1, 10 * dt));
-            return Steps(new Pose(at, Yaw(yaw)), Flat(speed), 0.17f, 0, dt, legs);
+            return Steps(new Pose(at, Yaw(yaw)), Flat(speed), 0.17f, 0, dt);
         }
         // Each hand stays on its spot while the body passes over it, then swings ahead
-        Monkey Steps(Pose body, Vector3 v, float apart, float ahead, float dt, float legs = Stand)
+        Monkey Steps(Pose body, Vector3 v, float apart, float ahead, float dt)
         {
             float fast = v.Length(), round = 0.75f - 0.3f * Math.Min(1, fast / Fastest);
             round = Math.Min(round, 1.4f / Math.Max(fast, 0.01f));  // arms are only so long, so faster means more steps
@@ -166,7 +167,7 @@ namespace HyperViper
                 var hip = body.At + Vector3.Transform(new Vector3(side * apart, 0, ahead), body.Turn);
                 var foot = hip + way * (along * stride);
                 float? floor = world.Floor(foot, 1.4f);
-                foot.Y = Math.Max(floor.HasValue ? floor.Value + 0.04f : -1e9f, body.At.Y - legs - 0.12f) + up;
+                foot.Y = Math.Max(floor.HasValue ? floor.Value + 0.04f : -1e9f, body.At.Y - Stand - 0.12f) + up;
                 return new Pose(foot, body.Turn);
             }
             var bob = Vector3.UnitY * (lift * 0.12f * Sin(step * 4 * (float)Math.PI));

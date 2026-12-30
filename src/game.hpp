@@ -76,6 +76,9 @@ struct RigPose {
 };
 std::optional<RigPose> rig();
 void setRig(RigPose const& r);
+// Shows one other player's monkey in this pose, on your screen only. It is used for your own bot, so it doesn't lag
+// behind you. Empty lets go of it.
+void showPlayer(int actor, std::optional<RigPose> pose);
 void rigTeleported();  // the next few updates are shown as a jump
 Torso torso();         // Held with the current values, or Straight without body tracking
 void trackTorso();     // reads body tracking again

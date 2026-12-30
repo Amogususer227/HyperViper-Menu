@@ -18,8 +18,9 @@ int main(int argc, char** argv) {
     int heard = 0;
     for (double t = 0; t < std::atof(argv[3]); t = duration<double>(steady_clock::now() - start).count()) {
         link.update(t, duration<double>(system_clock::now().time_since_epoch()).count(), c);
-        if (link.state(t) == botlink::kReady) heard++;
+        if (link.state(t) == botlink::kReady && link.report().actor == 12 && link.report().room == "MYROOM7") heard++;
         std::this_thread::sleep_for(milliseconds(14));
     }
-    return heard > 20 ? 0 : 1;
+    if (heard) std::printf("it takes %.0f ms to the DLL\n", link.delay() * 1000);
+    return heard > 20 && link.delay() > 0.001f && link.delay() < 0.1f ? 0 : 1;
 }

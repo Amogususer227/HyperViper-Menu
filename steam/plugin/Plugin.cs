@@ -106,7 +106,7 @@ namespace HyperViper
             double now = Time.unscaledTimeAsDouble;
             if (botOn.Value && link == null) link = new BotLink(code.Value);
             if (!botOn.Value && link != null) { link.Dispose(); link = null; bot.End(); }
-            link?.Update(now, (byte)(!Allowed ? 2 : lobby == Lobby.NotInRoom ? 3 : 1));
+            link?.Update(now, (byte)(!Allowed ? 2 : lobby == Lobby.NotInRoom ? 3 : 1), NetworkSystem.Instance.LocalPlayer?.ActorNumber ?? -1, lobby == Lobby.NotInRoom ? "" : NetworkSystem.Instance.RoomName);
             Control control = Paired ? link.Latest : null;
             // It comes to your lobby when you ask, also when it is locked where it is now
             byte pressed = control?.Buttons ?? 0;

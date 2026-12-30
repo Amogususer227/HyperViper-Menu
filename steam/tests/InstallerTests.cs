@@ -34,11 +34,11 @@ static class InstallerTests
             bot.Switch(true); string first = bot.Code;
             check(bot.On && BotSettings.IsCode(first) && HyperViper.Wire.IsCode(first), "switching the bot on");
             string settings = Path.Combine(game, "BepInEx", "config", "com.hyperviper.menu.cfg");
-            File.WriteAllText(settings, "## Settings file\r\n\r\n[Bot]\r\n\r\n# Default value: false\r\nEnabled = true\r\n\r\n# PairingCode = AAAAAAAA\r\nPairingCode = ABCD2345\r\n\r\n[Menu]\r\n\r\nKey = F8\r\nEnabled = other\r\n");
-            var again = new BotSettings(game); again.Read(); check(again.On && again.Code == "ABCD2345", "reads the game's own file");
+            File.WriteAllText(settings, "## Settings file\r\n\r\n[Bot]\r\n\r\n# Default value: false\r\nEnabled = true\r\n\r\n# PairingCode = AAAA\r\nPairingCode = AB23\r\n\r\n[Menu]\r\n\r\nKey = F8\r\nEnabled = other\r\n");
+            var again = new BotSettings(game); again.Read(); check(again.On && again.Code == "AB23", "reads the game's own file");
             again.Switch(false); string text = File.ReadAllText(settings);
-            check(!again.On && again.Code == "ABCD2345" && text.Contains("[Menu]\r\n\r\nKey = F8\r\nEnabled = other\r\n") && text.Contains("## Settings file") && text.Contains("# PairingCode = AAAAAAAA"), "changes other settings");
-            again.ChangeCode(); check(!again.On && again.Code != "ABCD2345" && BotSettings.IsCode(again.Code), "new code");
+            check(!again.On && again.Code == "AB23" && text.Contains("[Menu]\r\n\r\nKey = F8\r\nEnabled = other\r\n") && text.Contains("## Settings file") && text.Contains("# PairingCode = AAAA"), "changes other settings");
+            again.ChangeCode(); check(!again.On && again.Code != "AB23" && BotSettings.IsCode(again.Code), "new code");
             File.WriteAllText(Path.Combine(game, "BepInEx", "config", "com.hyperviper.menu.status.txt"), "Controlled: Drive"); again.Read(); check(again.Doing == "Controlled: Drive", "status");
             newer.Remove(); newer.Remove();
             check(!newer.Installed && !Directory.Exists(Path.GetDirectoryName(i.Target)) && File.ReadAllText(other) == "other", "remove touches something else");

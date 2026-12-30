@@ -119,7 +119,7 @@ std::vector<Mod*> foundMods() {
     return list;
 }
 char const* nothingFound() {
-    return !coding ? "No results found" : wrongCode ? "That code isn't right" : "8 letters, then Enter";
+    return !coding ? "No results found" : wrongCode ? "That code isn't right" : "4 letters, then Enter";
 }
 // The search box takes the first row.
 int firstRow() { return searching ? 1 : 0; }
@@ -599,7 +599,7 @@ void typeKey(char id) {
     wrongCode = false;
     if (id == menu::kClear) query.clear();
     else if (id == menu::kErase) { if (!query.empty()) query.pop_back(); }
-    else if (coding) { if (id != ' ' && query.size() < 8) query += id; }
+    else if (coding) { if (id != ' ' && query.size() < 4) query += id; }
     else if (query.size() < menu::kMaxQuery) query += static_cast<char>(std::tolower(static_cast<unsigned char>(id)));
 }
 
@@ -940,10 +940,13 @@ void beforeMovement(double now) {
     if (in && predictionsOn()) predictHands(now, *in);
 }
 
+static float frameTime = 0.014f;
 void beforeRig() { restoreRig(); }
 static bool allowedNow() { return active && modsAllowed(classifyLobby(game::lobbyInfo())); }
 void afterRig() {
-    if (allowedNow()) poseRig();
+    if (!allowedNow()) return;
+    poseRig();
+    bot::posed(frameTime);
 }
 bool beforeBend() {
     if (allowedNow()) return bendRig();
@@ -958,6 +961,7 @@ void modFrame(double now) {
     static game::Input was{};
     float dt = last < 0 ? 0.014f : std::clamp(static_cast<float>(now - last), 0.001f, 0.05f);
     last = now;
+    frameTime = dt;
     fps += (1 / dt - fps) * 0.05f;
     Lobby current = classifyLobby(game::lobbyInfo());
     if (current != lobby) {

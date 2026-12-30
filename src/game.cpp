@@ -43,7 +43,8 @@ M playerSlip, bodySetCollisions;
 F realTimeField, frozenField, layersField, leftTriggerField, rightTriggerField, leftStickField, rightStickField,
     skyInstance, lightInstance, lightField;
 M rigPost;
-F localRig, rigTeleportField, mapTarget, mapTwist;
+F localRig, rigTeleportField, mapTarget, mapTwist, rigCreator;
+M playerActor;
 std::array<F, 3> rigParts;  // head, left, right
 C rigClass;
 M handSound, netRecorder, micGetOn, micSetOn, micRestart, micSetEcho, micGetRate, micSetRate, micGetBits, micSetBits;
@@ -306,6 +307,8 @@ bool init() {
     auto* map = findClass(kGame, "", "VRMap");
     rigPost = findMethod(rigClass, "PostTick");
     localRig = findField(rigClass, "gLocalRig");
+    rigCreator = findField(rigClass, "creator");
+    if (auto* person = findClass(kGame, "", "NetPlayer")) playerActor = findMethod(person, "get_ActorNumber");
     rigTeleportField = findField(rigClass, "justTeleportedSendsRemaining");
     handSound = findMethod(rigClass, "PlayHandTapLocal", {INT, BOOL, FLT});
     auto* mic = findClass("PhotonVoice", "Photon.Voice.Unity", "Recorder");
@@ -588,13 +591,30 @@ void vibrate(bool leftHand, float strength, float seconds) {
 // ---- Your monkey ----
 namespace {
 struct RigParts { Il2CppObject *body, *head, *left, *right; };
-std::optional<RigParts> rigTransforms() {
-    auto* r = singleton(localRig);
+std::optional<RigParts> rigTransforms(Il2CppObject* r) {
     if (!r || !has(Need::Rig)) return std::nullopt;
     auto target = [r](size_t i) { return field<Il2CppObject*>(field<Il2CppObject*>(r, rigParts[i]), mapTarget); };
     RigParts p{call(componentGetTransform, r), target(0), target(1), target(2)};
     if (!isAlive(p.body) || !isAlive(p.head) || !isAlive(p.left) || !isAlive(p.right)) return std::nullopt;
     return p;
+}
+std::optional<RigParts> rigTransforms() { return rigTransforms(singleton(localRig)); }
+void place(RigParts const& p, RigPose const& r) {
+    // The body first, because the others are attached to it
+    for (auto [t, pose] : {std::pair{p.body, r.body}, {p.head, r.head}, {p.left, r.left}, {p.right, r.right}}) {
+        call(trSetPos, t, pose.pos);
+        call(trSetRot, t, pose.rot);
+    }
+}
+// The bot's monkey, for showPlayer
+struct { int actor = -1; std::optional<RigPose> pose; Il2CppObject* rig = nullptr; int seen = 0, frame = 0; } shown;
+bool isShown(Il2CppObject* rig) {
+    auto* who = rigCreator && playerActor ? field<Il2CppObject*>(rig, rigCreator) : nullptr;
+    return who && il2cpp::unbox<int>(invoke(playerActor, who, nullptr, true)).value_or(-1) == shown.actor;
+}
+void placeShown() {
+    if (!shown.pose || !shown.rig || shown.frame - shown.seen > 2 || !isAlive(shown.rig)) return;
+    if (auto p = rigTransforms(shown.rig)) place(*p, *shown.pose);
 }
 void showBody(Il2CppObject* monkey, bool on) {
     auto* look = field<Il2CppObject*>(monkey, rigBodyRenderer);
@@ -610,7 +630,14 @@ void postTickHook(Il2CppObject* self, MethodInfo const* m) {  // runs for everyo
     bool mine = self && self == il2cpp::readStaticObject(localRig);
     if (mine) beforeRig();
     originalPostTick(self, m);
-    if (mine) afterRig();
+    if (mine) {
+        afterRig();
+        shown.frame++;
+        placeShown();  // it may have had its turn before you
+    } else if (shown.pose && isShown(self)) {
+        shown.rig = self, shown.seen = shown.frame;
+        placeShown();
+    }
     if (mine && monkeyHidden) showBody(self, false);  // the game shows it again every frame
 }
 
@@ -645,12 +672,11 @@ std::optional<RigPose> rig() {
 }
 void setRig(RigPose const& r) {
     auto p = rigTransforms();
-    if (!p) return;
-    // The body first, because the others are attached to it
-    for (auto [t, pose] : {std::pair{p->body, r.body}, {p->head, r.head}, {p->left, r.left}, {p->right, r.right}}) {
-        call(trSetPos, t, pose.pos);
-        call(trSetRot, t, pose.rot);
-    }
+    if (p) place(*p, r);
+}
+void showPlayer(int actor, std::optional<RigPose> pose) {
+    if (actor != shown.actor || !pose) shown.rig = nullptr;
+    shown.actor = actor, shown.pose = pose;
 }
 Torso torso() {
     auto* p = canBend() ? singleton(bendPlayer) : nullptr;

@@ -23,7 +23,7 @@ namespace HyperViper.Steam
         }
         static string[] Lines(string f) { try { return File.ReadAllLines(f); } catch (IOException) { return new string[0]; } catch (UnauthorizedAccessException) { return new string[0]; } }
         static bool Is(string line, string name) => line.Split('=')[0].Trim() == name && line.Contains("=");
-        public static bool IsCode(string c) => c != null && c.Length == 8 && c.All(l => Letters.IndexOf(l) >= 0);
+        public static bool IsCode(string c) => c != null && c.Length == 4 && c.All(l => Letters.IndexOf(l) >= 0);
 
         public void Read()
         {
@@ -42,7 +42,7 @@ namespace HyperViper.Steam
         public void ChangeCode() { Read(); Write(On, NewCode()); }
         static string NewCode()
         {
-            var b = new byte[8]; using (var r = RandomNumberGenerator.Create()) r.GetBytes(b);
+            var b = new byte[4]; using (var r = RandomNumberGenerator.Create()) r.GetBytes(b);
             return new string(b.Select(x => Letters[x % Letters.Length]).ToArray());
         }
         // Every other line stays as it is

@@ -71,7 +71,7 @@ namespace HyperViper
             GUILayout.Label(plugin.BotState, text);
             GUILayout.Label("Pairing code. Type it on your headset once, and don't share it:", small);
             GUILayout.BeginHorizontal();
-            GUILayout.Label(showCode ? plugin.code.Value : "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", codeStyle, GUILayout.Height(48));
+            GUILayout.Label(showCode ? plugin.code.Value : "\u2022\u2022\u2022\u2022", codeStyle, GUILayout.Height(48));
             if (GUILayout.Button(showCode ? "Hide" : "Show", button, GUILayout.Width(74), GUILayout.Height(48))) showCode = !showCode;
             if (GUILayout.Button("New", button, GUILayout.Width(64), GUILayout.Height(48))) plugin.NewCode();
             GUILayout.EndHorizontal();

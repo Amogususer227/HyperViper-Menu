@@ -45,10 +45,10 @@ std::unordered_map<std::string_view, Text> const& texts() {
 
         // ---- Bot ----
         {"Bot Status", {"Shows if your bot is there. The bot is your own second account in the Steam version of the game, with HyperViper on it.", "It updates by itself. Press it to look again."}},
-        {"Type Bot Code", {"Pairs you with your bot, so it only listens to you. You do this once.", "Type the code from Bot Link in HyperViper Steam Launcher, then press Enter."}},
+        {"Type Bot Code", {"Pairs you with your bot, so it only listens to you. You do this once.", "Type the 4 letters from Bot Link in HyperViper Steam Launcher, then press Enter."}},
         {"Stop Bot", {"The bot stops and stands still."}},
         {"Call Bot", {"The bot comes to the lobby you're in.", "Press it in your private or modded lobby."}},
-        {"Gorilla Human [LS + A]", {"The bot is your legs and you are the top of the body.", "Push left stick to walk and press A to jump. The bot has to be in your lobby."}},
+        {"Gorilla Human [LS + A]", {"The bot hides inside your body and its arms are your legs.", "Push left stick to walk and press A to jump. The bot has to be in your lobby."}},
         {"Ride Bot [LS + A]", {"You ride on the bot's back.", "Push left stick to ride and press A to jump. The bot has to be in your lobby."}},
         {"Drive Bot [LS + A]", {"You drive the bot around.", "Push left stick where you want it to go, seen from where you look. A makes it jump."}},
         {"Follow Me", {"The bot runs after you and climbs over things."}},

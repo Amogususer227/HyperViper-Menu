@@ -9,6 +9,7 @@
 
 #include "bot.hpp"
 #include "fake_bot.hpp"
+#include "legs.hpp"
 #include "about.hpp"
 #include "game.hpp"
 #include "imgui_menu.hpp"
@@ -59,6 +60,8 @@ Quat torso;
 game::Torso bend;
 Quat seenTorso() { return rig.body.rot * (bending ? bend.body : Quat{}); }  // what everyone sees
 size_t peak = 0;
+int otherActor = -1;
+std::optional<game::RigPose> other;  // how your bot is shown
 struct { bool made = false, visible = false, works = true; Pose pose; float scale = 1; game::PanelMesh mesh; } panel;  // the ImGui Menu
 // Your monkey's joints, with the arms hanging down
 Pose bones[]{{{0, 1.6f, 0}, {}},
@@ -125,6 +128,7 @@ std::optional<Vec3> raycast(Vec3 from, Vec3 d, float far, Vec3* normal) {
 std::optional<RigPose> rig() { return sim::rig; }
 void setRig(RigPose const& r) { sim::rig = r; sim::changes++; }
 void rigTeleported() { sim::jumps++; }
+void showPlayer(int actor, std::optional<RigPose> pose) { sim::otherActor = actor, sim::other = pose; }
 void watchRig(void (*)(), void (*)(), bool (*)()) {}
 Torso torso() { return sim::bending ? Torso{Torso::Held, sim::bend.body, sim::bend.leftElbow, sim::bend.rightElbow} : Torso{Torso::Straight, {}, {}, {}}; }
 void trackTorso() {
@@ -2265,7 +2269,7 @@ static void testWindow() {
     for (char c : {'Q', 'R', 'S', 'T', '2', '3', '4', '5'}) clickKey(c);
     dumpWindow("window-code.mesh");
     clickKey(menu::kEnter);
-    CHECK(bot::code() == "QRST2345" && !anyOn());
+    CHECK(bot::code() == "QRST" && !anyOn());
     bot::setCode("");
 
     // Search
@@ -2369,13 +2373,107 @@ static void testMissing() {
 }
 
 // ---- Your own bot, played by fake_bot.cpp ----
+// Walks the legs over a pretend floor and looks at every frame.
+static void testLegs() {
+    auto at = [](Vec3 p) { return Pose{p, {}}; };
+    Legs legs;
+    float const dt = 1 / 72.0f;
+    float step = 0;
+    auto floor = [&](Vec3 p, float deepest) -> std::optional<float> {
+        float h = p.z > 6 ? step : 0;
+        return p.y >= h && p.y - h <= deepest ? std::optional(h) : std::nullopt;
+    };
+    auto fingers = [](Pose foot, int i) {  // the lowest point of a foot, from its measured shape
+        (void)i;
+        return foot.pos.y + std::min(0.0f, rotate(foot.rot, {0, 0.2f, 0}).y) - 0.035f;
+    };
+    auto check = [&](BotPose const& p, Vec3 neck, Quat face, char const* what) {
+        for (int i : {0, 1}) {
+            Pose foot = i ? p.right : p.left;
+            Vec3 hip = neck + rotate(face, {i ? -0.13f : 0.13f, Legs::kShoulder - Legs::kHip, 0});
+            if (length(foot.pos - hip) > Legs::kReach + 0.001f) { std::printf("%s: a leg comes loose\n", what); CHECK(false); };
+            CHECK(std::fabs(dot(foot.rot, foot.rot) - 1) < 0.01f);
+        }
+        CHECK(length(p.body.pos - neck - rotate(face, {0, -Legs::kHip, 0.01f})) < 1e-4f);
+    };
+    // Its left hand is on your right, with the palm down and the fingers ahead
+    CHECK(length(rotate(Legs::kLeftFoot, {1, 0, 0}) - Vec3{0, 1, 0}) < 1e-4f && length(rotate(Legs::kRightFoot, {1, 0, 0}) - Vec3{0, -1, 0}) < 1e-4f);
+    for (Quat q : {Legs::kLeftFoot, Legs::kRightFoot}) CHECK(length(rotate(q, {0, 1, 0}) - Vec3{0, 0, 1}) < 1e-4f);
+
+    Vec3 neck{0, Legs::kHeight, 0};
+    auto p = legs.update(at(neck), dt, floor);
+    for (int i = 0; i < 100; i++) p = legs.update(at(neck), dt, floor);
+    check(p, neck, {}, "standing");
+    CHECK(p.left.pos.x > 0.1f && p.right.pos.x < -0.1f);
+    CHECK(std::fabs(fingers(p.left, 0)) < 0.03f && std::fabs(fingers(p.right, 1)) < 0.03f);  // on the ground, not above it
+    {   // and the legs are straight
+        Vec3 hip = neck + Vec3{0.13f, Legs::kShoulder - Legs::kHip, 0};
+        CHECK(length(p.left.pos - hip) > 0.97f * Legs::kReach);
+    }
+    // Walking at every speed: a foot on the ground stays where it is, and there always is one
+    for (float speed : {0.5f, 1.5f, 3.0f}) {
+        legs.reset();
+        neck = {0, Legs::kHeight, 0};
+        float v = 0;  // you speed up as the mod does
+        float slid = 0, most = 0;
+        int both = 0, steps = 0;
+        BotPose old = legs.update(at(neck), dt, floor);
+        bool wasUp = false;
+        for (int i = 0; i < 280; i++) {
+            v += (speed - v) * 6 * dt;
+            neck.y = Legs::height(v), neck.z += v * dt;
+            if (neck.z >= 5) break;
+            p = legs.update(at(neck), dt, floor);
+            check(p, neck, {}, "walking");
+            bool up[2];
+            for (int k : {0, 1}) {
+                Vec3 a = k ? p.right.pos : p.left.pos, b = k ? old.right.pos : old.left.pos;
+                up[k] = a.y > Legs::kWrist + 0.012f;
+                if (std::max(a.y, b.y) <= Legs::kWrist + 0.002f) slid = std::max(slid, length(Vec3{a.x - b.x, 0, a.z - b.z}));
+                most = std::max(most, a.y);
+            }
+            both += up[0] && up[1];
+            steps += up[0] && !wasUp;
+            wasUp = up[0];
+            old = p;
+        }
+        std::printf("legs at %.1f m/s: slide %.1f mm, highest %.2f m, both up %d frames, %d steps\n", speed, slid * 1000, most, both, steps);
+        CHECK(both == 0 && steps >= 2 && slid < 0.005f);
+    }
+    // Turning on the spot takes steps too
+    legs.reset(); neck = {0, Legs::kHeight, 0};
+    for (int i = 0; i < 200; i++) p = legs.update({neck, yaw(std::min(1.5f, i * 0.02f))}, dt, floor);
+    check(p, neck, yaw(1.5f), "turning");
+    CHECK(angleBetween(p.left.rot, yaw(1.5f) * euler(45, 0, 0) * Legs::kLeftFoot) < 26);
+    // A jump takes them along, and they land again
+    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight + 1, 0}), dt, floor);
+    CHECK(p.left.pos.y > 0.9f && p.right.pos.y > 0.9f);
+    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight, 0}), dt, floor);
+    CHECK(std::fabs(p.left.pos.y - Legs::kWrist) < 0.02f);
+    // Jumping while you move: they come along instead of pointing back at where you were
+    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight + 1, i * dt * 2}), dt, floor);
+    for (Pose const& foot : {p.left, p.right}) CHECK(std::fabs(foot.pos.z - 39 * dt * 2) < 0.1f);
+    // Something pushes you a metre away: a leg never gets longer than it is
+    legs.reset();
+    legs.update(at({0, Legs::kHeight, 0}), dt, floor);
+    for (int i = 0; i < 40; i++) check(legs.update(at({1, Legs::kHeight, 0}), dt, floor), {1, Legs::kHeight, 0}, {}, "pushed");
+    // Sent ahead: the body moves on, but not further than makes sense
+    legs.reset();
+    for (int i = 0; i < 60; i++) p = legs.update(at({0, Legs::kHeight, i * dt * 3}), dt, floor);
+    auto a = legs.ahead(p, 0.05f);
+    CHECK(std::fabs(a.body.pos.z - p.body.pos.z - 0.15f) < 0.02f && length(legs.ahead(p, 100).body.pos - p.body.pos) < 0.61f);
+    CHECK(length(a.left.pos - p.left.pos) < 1e-5f || length(a.right.pos - p.right.pos) < 1e-5f);
+    // Teleporting takes the legs along at once
+    p = legs.update(at({50, Legs::kHeight, 0}), dt, floor);
+    check(p, {50, Legs::kHeight, 0}, {}, "teleport");
+}
 static void testBot() {
     using namespace botlink;
     auto hex = [](Key const& k) { std::string s; char b[3]; for (auto v : k) std::snprintf(b, 3, "%02x", v), s += b; return s; };
     auto bytes = [](char const* s) { return reinterpret_cast<uint8_t const*>(s); };
     CHECK(hex(sha256(bytes("abc"), 3)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     CHECK(hex(sha256(bytes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), 56)) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
-    CHECK(isCode("ABCD2345") && !isCode("ABCD234") && !isCode("ABCD2340") && !isCode("abcd2345") && !isCode(""));
+    CHECK(isCode("AB23") && !isCode("AB2") && !isCode("AB20") && !isCode("ab23") && !isCode("ABCD2345") && !isCode(""));
 
     clean();
     menuSettings = {};
@@ -2408,22 +2506,22 @@ static void testBot() {
         frames(30);
     };
     open();
-    CHECK(floatingRow(0).rfind("Code", 0) == 0 && floatingRow(1) == "8 letters, then Enter");
-    type("ABCD0000");
+    CHECK(floatingRow(0).rfind("Code", 0) == 0 && floatingRow(1) == "4 letters, then Enter");
+    type("AB00");
     key(menu::kEnter);
     CHECK(floatingRow(1) == "That code isn't right" && bot::code().empty());
     key(menu::kClear);
-    type("ABCD23456");  // a ninth letter doesn't fit
-    CHECK(floatingRow(0).rfind("ABCD2345", 0) == 0 && floatingRow(0).size() == 9);
+    type("AB234");  // a fifth letter doesn't fit
+    CHECK(floatingRow(0).rfind("AB23", 0) == 0 && floatingRow(0).size() == 5);
     dumpSearch("menu-code.tsv");
     key(menu::kEnter);
-    CHECK(bot::code() == "ABCD2345" && floatingRow(0).empty());
+    CHECK(bot::code() == "AB23" && floatingRow(0).empty());
     CHECK(!anyOn());
     frames(3);
     CHECK(named("Bot Status").label() == "Bot Status: Looking for it");
 
     // Only a bot with the same code is found
-    FakeBot real("ABCD2345", 7), stranger("ABCD2346", 9);
+    FakeBot real("AB23", 7), stranger("AB24", 9);
     auto last = [&] { auto all = real.take(); return all.empty() ? Bytes(140, 99) : all.back().content; };  // 99: nothing came
     stranger.send(kFind, 1); stranger.sendRaw({1, 2, 3}); stranger.sendRaw(Bytes(500, 'H'));
     frames(20);
@@ -2431,12 +2529,21 @@ static void testBot() {
     real.send(kFind, 1);
     frames(72);
     auto got = real.take();
-    CHECK(got.size() > 20 && got.size() < 40);
+    CHECK(got.size() > 60 && got.size() < 75);
     for (size_t i = 0; i < got.size(); i++) CHECK(got[i].type == kControl && got[i].session == real.session && got[i].content.size() == 123 && (!i || got[i].number > got[i - 1].number));
     CHECK(named("Bot Status").label() == "Bot Status: Looking for it");
     uint32_t n = 1;
-    auto answer = [&](uint8_t state) { real.send(kStatus, ++n, {state}); frames(6); };
-    stranger.send(kStatus, 5, {1});
+    int32_t player = 4;
+    std::string room = "MYROOM7";
+    uint32_t echo = 0;
+    auto report = [&](uint8_t state) {
+        Bytes b{state};
+        for (auto v : {static_cast<uint32_t>(player), echo}) for (int i = 0; i < 4; i++) b.push_back(static_cast<uint8_t>(v >> (i * 8)));
+        b.insert(b.end(), room.begin(), room.end());
+        return b;
+    };
+    auto answer = [&](uint8_t state) { real.send(kStatus, ++n, report(state)); frames(6); };
+    stranger.send(kStatus, 5, report(1));
     frames(3);
     CHECK(named("Bot Status").label() == "Bot Status: Looking for it");
     answer(kReady);
@@ -2444,9 +2551,9 @@ static void testBot() {
     answer(kLocked); CHECK(named("Bot Status").label() == "Bot Status: In a locked lobby");
     answer(kNoRoom); CHECK(named("Bot Status").label() == "Bot Status: Not in a lobby");
     answer(kReady);
-    real.send(kStatus, 2, {kLocked}); frames(6);  // an old message again
+    real.send(kStatus, 2, report(kLocked)); frames(6);  // an old message again
     CHECK(named("Bot Status").label() == "Bot Status: Connected");
-    { auto now_ = real.session; real.session.fill(3); real.send(kStatus, 99, {kLocked}); frames(6); real.session = now_; }  // from an earlier start
+    { auto now_ = real.session; real.session.fill(3); real.send(kStatus, 99, report(kLocked)); frames(6); real.session = now_; }  // from an earlier start
     CHECK(named("Bot Status").label() == "Bot Status: Connected");
 
     // Every move reaches it, one at a time
@@ -2472,25 +2579,49 @@ static void testBot() {
     frames(80); answer(kReady);
     CHECK(last()[1] == 0);
 
-    // Gorilla Human holds you up, walks with the stick and jumps. The simulated ground is 10 m below your head.
+    // Gorilla Human: the bot's whole pose is worked out here, and shown under you without a delay. The simulated ground is
+    // at the same distance below everything, so its height is tested in testLegs.
+    CHECK(!sim::other);
     pressMod("Gorilla Human [LS + A]");
-    sim::wallAt = 1.25f; sim::vel = {0, -3, 0};
-    answer(kReady);
-    CHECK(std::fabs(sim::vel.y) < 0.01f);
-    sim::wallAt = 1.05f; answer(kReady); CHECK(sim::vel.y > 1.5f);
-    sim::wallAt = 1.45f; answer(kReady); CHECK(sim::vel.y < -1.5f);
-    sim::wallAt = 1.25f; sim::in.leftStick = {0, 1};
-    for (int i = 0; i < 10; i++) answer(kReady);
-    { Vec3 d = flat(forward(sim::head.rot)); CHECK(std::fabs(dot(sim::vel, d) - 4) < 0.1f); }
-    sim::in = {}; sim::in.a = true; frames(1);
+    sim::wallAt = 1; sim::vel = {};
+    answer(kReady); frames(300);
+    answer(kReady); frames(2);
+    CHECK(sim::other && sim::otherActor == 4);
+    CHECK(length(sim::other->body.pos - sim::rig.body.pos - Vec3{0, -Legs::kHip, 0}) < 0.011f && rotate(sim::other->body.rot, {0, 1, 0}).y < -0.99f);
+    CHECK(length(sim::other->head.pos - sim::other->body.pos) < 1e-4f && rotate(sim::other->head.rot, {0, 1, 0}).y > 0.99f);
+    {
+        // The bot is told the same pose
+        auto c = last();
+        Vec3 body, foot;
+        std::memcpy(&body, &c[10], 12), std::memcpy(&foot, &c[66], 12);
+        CHECK(c[0] == 1 && length(body - sim::other->body.pos) < 0.02f && length(foot - sim::other->left.pos) < 0.02f);
+    }
+    float eyes = sim::head.pos.y - sim::rig.body.pos.y, stand = Legs::kHeight + std::max(0.0f, eyes);
+    sim::wallAt = stand; sim::vel = {0, -3, 0};
+    answer(kReady); CHECK(std::fabs(sim::vel.y) < 0.3f);
+    sim::wallAt = stand - 0.2f; answer(kReady); CHECK(sim::vel.y > 1.5f);
+    sim::wallAt = stand + 0.2f; answer(kReady); CHECK(sim::vel.y < -1.5f);
+    sim::wallAt = stand; sim::vel = {}; sim::in.leftStick = {0, 1};
+    frames(1);
+    { Vec3 d = flat(forward(sim::head.rot)); CHECK(dot(sim::vel, d) < 0.5f); }  // gently, so the bot can keep up
+    for (int i = 0; i < 12; i++) answer(kReady);
+    { Vec3 d = flat(forward(sim::head.rot)); CHECK(std::fabs(dot(sim::vel, d) - 3) < 0.1f); }
+    sim::in = {}; for (int i = 0; i < 12; i++) answer(kReady);
+    sim::in.a = true; frames(1);
     CHECK(sim::vel.y == 5.5f);
-    sim::wallAt = 1.9f; sim::vel.y = -2; answer(kReady);
+    sim::wallAt = stand + 0.6f; sim::vel.y = -2; answer(kReady);
     CHECK(sim::vel.y == -2);   // falls by itself
-    sim::wallAt = 1.25f; answer(kReady);
-    CHECK(std::fabs(sim::vel.y) < 0.01f);
+    sim::wallAt = stand; answer(kReady);
+    CHECK(std::fabs(sim::vel.y) < 0.3f);
+    // In another lobby it isn't there, so it doesn't carry you
+    room = "OTHER1"; answer(kReady); sim::vel.y = -3; frames(3);
+    CHECK(!sim::other && sim::vel.y == -3 && named("Bot Status").label() == "Bot Status: In another lobby");
+    CHECK((answer(kReady), last()[0] == 0));
+    room = "MYROOM7"; answer(kReady);
+    CHECK(sim::other);
     // It lets go of you when the bot is gone
     sim::in = {}; frames(120); sim::vel.y = -3; frames(5);
-    CHECK(sim::vel.y == -3 && named("Bot Status").label() == "Bot Status: Looking for it");
+    CHECK(sim::vel.y == -3 && !sim::other && named("Bot Status").label() == "Bot Status: Looking for it");
     sim::wallAt = -1;
     pressMod("Stop Bot");
 
@@ -2514,11 +2645,11 @@ static void testBot() {
     // The code is still there after a restart
     bot::setCode("");
     loadMods("save.txt");
-    CHECK(bot::code() == "ABCD2345");
+    CHECK(bot::code() == "AB23");
     pressMod("Forget Bot Code");
     CHECK(bot::code().empty() && !exists("save.txt.starting"));
     std::ifstream saved("save.txt");
-    CHECK(std::string(std::istreambuf_iterator<char>(saved), {}).find("ABCD2345") == std::string::npos);
+    CHECK(std::string(std::istreambuf_iterator<char>(saved), {}).find("AB23") == std::string::npos);
     touch(menu::kBack);
     while (rowText(0).rfind("Enabled", 0) != 0) touch(menu::kNext);
     clean();
@@ -2549,6 +2680,7 @@ int main() {
     testEnabledTab();
     testAbout();
     testMenuSettings();
+    testLegs();
     testBot();
     testLateStart();
     testMissing();

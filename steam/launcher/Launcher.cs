@@ -53,6 +53,8 @@ namespace HyperViper.Steam
             installer.Find(SteamFolders().Where(s => s != null).Select(s => s.Replace('/', '\\')), chosen);
             running = Process.GetProcessesByName("Gorilla Tag").Length > 0;
             bot = installer.HasBepInEx ? new BotSettings(installer.Game) : null; bot?.Read();
+            // A code from an older version. The game mustn't be busy with the old one.
+            if (bot != null && bot.On && bot.Code == "" && installer.UpToDate && !running) try { bot.ChangeCode(); } catch (Exception) { }
             looked = DateTime.UtcNow; Arrange();
         }
         void Say(string text, bool isBad = false) { message = text; bad = isBad; Arrange(); }
@@ -200,7 +202,7 @@ namespace HyperViper.Steam
                 string next = bot == null ? "The Launch page helps you" : !on ? "Switch it on to link your headset" : !installer.UpToDate ? "Use the button on the Launch page" : !running ? "Start it on the Launch page" : linked ? bot.Doing.Replace("Controlled: ", "Doing: ") : "Open the Bot tab on your headset";
                 Light(g, 94, linked, now, next);
                 Fill(g, new RectangleF(228, 236, 308, 62), 18, Color.FromArgb(8, 4, 14), Color.FromArgb(8, 4, 14));
-                string code = bot == null || bot.Code == "" ? "Switch it on" : showCode ? bot.Code.Substring(0, 4) + " " + bot.Code.Substring(4) : "\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022";
+                string code = bot == null || bot.Code == "" ? "Switch it on" : showCode ? bot.Code : "\u2022\u2022\u2022\u2022";
                 Write(g, code, bot == null || bot.Code == "" ? 18 : 31, Words, new RectangleF(228, 236, 308, 62), true, StringAlignment.Center, StringAlignment.Center);
                 Write(g, "On your headset, open Bot, press Type Bot Code and type this code. You do that once. Don't share it: whoever has it can move this account.\n\nBoth have to be in the same home, and in the same private or modded lobby.", 14, Dim, new RectangleF(228, 312, 504, 92));
             }

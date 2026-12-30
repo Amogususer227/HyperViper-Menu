@@ -79,7 +79,11 @@ The bot is your own second account in the Steam version of the game. It only doe
 4. Be in the same private or modded lobby with both, and pick a move: Gorilla Human, Ride, Drive, Follow Me, Copy Me,
    Mirror Me, Dance or Race.
 
-Both have to be on the same home network. The code is never sent, and without it nobody else can move the bot. It stops within a
+In **Gorilla Human** the bot is your legs: its body hides upside down inside yours and its arms reach the ground. Your headset
+works out every step and shows the legs without a delay. Other players see both of you a moment later, as always.
+
+Both have to be on the same home network. The code is never sent, and the bot ignores everyone without it. It has only 4 letters,
+so someone on your own network who tries hard could guess it: press **New** in Bot Link if you ever need another. The bot stops within a
 second when it loses the headset, and never runs in a public lobby. In the Steam game, **F8** opens a small menu.
 
 `python steam/build.py` builds the DLL and its launcher, with the .NET SDK and your own copy of the game.

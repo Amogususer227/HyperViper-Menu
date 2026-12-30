@@ -91,7 +91,7 @@ Key hmac(Key const& key, uint8_t const* data, size_t size) {
 }
 
 bool isCode(std::string_view code) {
-    return code.size() == 8 && code.find_first_not_of(kLetters) == code.npos;
+    return code.size() == 4 && code.find_first_not_of(kLetters) == code.npos;
 }
 
 Key keyOf(std::string_view code) {
@@ -102,7 +102,7 @@ Key keyOf(std::string_view code) {
 }
 
 Bytes pack(Key const& key, Message const& m) {
-    Bytes out{'H', 'V', 'B', '1', m.type};
+    Bytes out{'H', 'V', 'B', '2', m.type};
     out.insert(out.end(), m.session.begin(), m.session.end());
     put(out, m.number);
     out.insert(out.end(), m.content.begin(), m.content.end());
@@ -112,7 +112,7 @@ Bytes pack(Key const& key, Message const& m) {
 }
 
 std::optional<Message> unpack(Key const& key, uint8_t const* d, size_t size) {
-    if (size < kHead + kProof || size > 400 || std::memcmp(d, "HVB1", 4) != 0) return std::nullopt;
+    if (size < kHead + kProof || size > 400 || std::memcmp(d, "HVB2", 4) != 0) return std::nullopt;
     size_t end = size - kProof;
     auto proof = hmac(key, d, end);
     int wrong = 0;
@@ -157,9 +157,15 @@ void Link::receive(double now) {
             if (!found_ || m->session != session_) last_ = 0;
             session_ = m->session, address_ = from.sin_addr.s_addr, to_ = from.sin_port;
             found_ = true, asked_ = now;
-        } else if (m->type == kStatus && found_ && m->session == session_ && m->number > last_ && m->content.size() == 1) {
+        } else if (m->type == kStatus && found_ && m->session == session_ && m->number > last_ && m->content.size() >= 9 && m->content.size() <= 40) {
             last_ = m->number, heard_ = now;
-            state_ = static_cast<State>(m->content[0]);
+            report_.state = static_cast<State>(m->content[0]);
+            uint32_t echo;
+            std::memcpy(&report_.actor, &m->content[1], 4), std::memcpy(&echo, &m->content[5], 4);
+            report_.room.assign(m->content.begin() + 9, m->content.end());
+            // It says which of your messages it answers, so there and back can be timed
+            for (auto const& s : times_)
+                if (echo && s.number == echo && now - s.at < 1) delay_ += (static_cast<float>(now - s.at) / 2 - delay_) * 0.1f;
         }
     }
 }
@@ -182,11 +188,12 @@ void Link::update(double now, double clock, Control const& c) {
     }
     receive(now);
     // It asks again every second while it can't hear you, so after a few quiet seconds there is nobody to talk to
-    if (!found_ || now - std::max(heard_, asked_) > 5 || now - told_ < 1.0 / 35) return;
+    if (!found_ || now - std::max(heard_, asked_) > 5 || now - told_ < 1.0 / 100) return;
     if (!usable(c.body) || !usable(c.head) || !usable(c.left) || !usable(c.right)) return;
     told_ = now;
     // Numbers only go up. They follow the time of day, so they still do after you restart the game.
-    sent_ = std::max(sent_ + 1, static_cast<uint32_t>(std::clamp((clock - 1767225600.0) * 36, 1.0, 4.2e9)));
+    sent_ = std::max(sent_ + 1, static_cast<uint32_t>(std::clamp((clock - 1767225600.0) * 100, 1.0, 4.2e9)));
+    times_[next_++ % times_.size()] = {sent_, now};
     auto m = pack(key_, {kControl, session_, sent_, write(c)});
     sockaddr_in to{};
     to.sin_family = AF_INET, to.sin_port = to_, to.sin_addr.s_addr = address_;

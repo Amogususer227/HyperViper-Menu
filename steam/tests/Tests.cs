@@ -84,18 +84,20 @@ static class Tests
         for (int i = 0; i < 300; i++) m = b.Think(Ask(BotMode.Drive, far), Dt).Value;
         Check(m.Body.At.Y > .4f, "it falls out of the map"); map.Empty = false;
 
-        // Legs: right under you, on the ground, and stepping
+        // Gorilla Human: exactly the pose the headset sends, upside down and all
+        b = New(); var under = You(new Vector3(3, .9f, 4)); under.Body.Turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, (float)Math.PI);
+        for (int i = 0; i < 60; i++) { under.Body.At.X += .05f; m = b.Think(new Control { Mode = BotMode.Human, You = under }, Dt).Value; }
+        Check(m.Body.At == under.Body.At && m.Body.Turn == under.Body.Turn && m.Head.Turn == under.Head.Turn && m.Left.At == under.Left.At && m.Right.Turn == under.Right.Turn && m.RealHands, "human changes the pose");
+        for (int i = 0; i < 120; i++) m = b.Think(Ask(BotMode.Stop, far), Dt).Value;
+        Check(Vector3.Transform(Vector3.UnitY, m.Body.Turn).Y > .99f && Math.Abs(m.Body.At.Y - .62f) < .05f, "it stays upside down");
         b = New(); bool left = false, right = false; var you = Vector3.Zero;
         for (int i = 0; i < 240; i++)
         {
-            you = new Vector3(0, 1.25f, i * Dt * 3); m = b.Think(Ask(BotMode.Human, you, 0, 1), Dt).Value; Sane(m, "human");
-            Check(Flat(m.Body.At - you) < .001f && Math.Abs(you.Y - m.Body.At.Y - BotBrain.Under) < .03f, "legs aren't under you");
-            Check(Math.Min(m.Left.At.Y, m.Right.At.Y) < .06f, "both feet are in the air");
+            you = new Vector3(0, 1.04f, i * Dt * 3); m = b.Think(Ask(BotMode.Ride, you, 0, 1), Dt).Value; Sane(m, "ride");
+            Check(Flat(m.Body.At - you) < .001f && Math.Abs(you.Y - m.Body.At.Y - .42f) < .03f, "it isn't under you");
             left |= m.Left.At.Y > .12f; right |= m.Right.At.Y > .12f;
         }
-        Check(left && right, "legs don't step");
-        for (int i = 0; i < 60; i++) m = b.Think(Ask(BotMode.Human, you + Vector3.UnitY * 3), Dt).Value;
-        Check(m.Left.At.Y > 2.8f, "legs stay on the ground when you jump");
+        Check(left && right, "it doesn't walk when you ride");
 
         var from = You(new Vector3(1, 1, 1), .7f); b = New();
         m = b.Think(new Control { Mode = BotMode.Copy, You = from }, Dt).Value;
@@ -135,8 +137,8 @@ static class Tests
     static void Pairing()
     {
         for (int i = 0; i < 200; i++) Check(Wire.IsCode(Wire.NewCode()), "code");
-        Check(!Wire.IsCode("abc") && !Wire.IsCode(null) && !Wire.IsCode("ABCDEFG0"), "bad codes");
-        string code = "ABCD2345"; byte[] key = Wire.Key(code), wrong = Wire.Key("ABCD2346");
+        Check(!Wire.IsCode("abc") && !Wire.IsCode(null) && !Wire.IsCode("ABC0") && !Wire.IsCode("ABCD2345"), "bad codes");
+        string code = "AB23"; byte[] key = Wire.Key(code), wrong = Wire.Key("AB24");
         const int port = 47899;
         using (var headset = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
         using (var link = new BotLink(code, port))
@@ -156,8 +158,9 @@ static class Tests
             Check(!link.Connected(now), "it listens to a changed message");
             Send(good); var got = link.Latest;
             Check(link.Connected(now) && got.Mode == BotMode.Drive && got.Stick == new Vector2(.5f, -.25f) && got.Buttons == Control.Jump && got.Room == "MYROOM7" && (got.You.Right.At - c.You.Right.At).Length() < 1e-5f, "control doesn't arrive");
-            now += .3; link.Update(now, 2); var status = Get(headset, key, Wire.Status, out _, out _);
-            Check(status != null && status.Length == 1, "no status");
+            while (Get(headset, key, Wire.Status, out _, out _) != null) { }
+            now += .3; link.Update(now, 2, 7, "ROOM1"); var status = Get(headset, key, Wire.Status, out _, out _);
+            Check(status != null && status.Length == 14 && status[0] == 2 && BitConverter.ToInt32(status, 1) == 7 && BitConverter.ToUInt32(status, 5) == 5 && System.Text.Encoding.ASCII.GetString(status, 9, 5) == "ROOM1", "no status");
             int before = link.Refused; Send(good); Check(link.Refused == before + 1, "it takes the same message twice");
             now += .9; link.Update(now, 1); Check(!link.Connected(now), "it goes on after losing the headset");
             Send(Wire.Pack(key, Wire.Control, session, 6, body)); Check(link.Connected(now), "it doesn't come back");
@@ -182,21 +185,21 @@ static class Tests
     {
         const int port = 47898;
         System.Diagnostics.Process Start(string code) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, code + " " + port + " 2.5") { UseShellExecute = false });
-        using (var link = new BotLink("WXYZ6789", port))
+        using (var link = new BotLink("WX67", port))
         {
             var clock = System.Diagnostics.Stopwatch.StartNew(); int count = 0, times = 0; double first = 0;
             // The wrong code, the right one, and once more as if the headset's game started again
-            foreach (string code in new[] { "WXYZ6788", "WXYZ6789", "WXYZ6789" })
+            foreach (string code in new[] { "WX68", "WX67", "WX67" })
                 using (var p = Start(code))
                 {
                     count = 0; double begin = clock.Elapsed.TotalSeconds; first = 0; Control c = null;
                     while (!p.HasExited)
                     {
-                        double now = clock.Elapsed.TotalSeconds; link.Update(now, 1);
+                        double now = clock.Elapsed.TotalSeconds; link.Update(now, 1, 12, "MYROOM7");
                         if (link.Connected(now)) { count++; if (first == 0) first = now - begin; c = link.Latest; }
                         Thread.Sleep(14);
                     }
-                    bool right = code == "WXYZ6789";
+                    bool right = code == "WX67";
                     Check(p.ExitCode == (right ? 0 : 1) && (count > 20) == right, "the menu and the DLL: " + code + " " + p.ExitCode + " " + count);
                     if (!right) continue;
                     times++; Console.WriteLine($"the menu and the DLL linked after {first:0.0} s");
