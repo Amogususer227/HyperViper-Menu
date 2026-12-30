@@ -25,7 +25,7 @@ using C = Il2CppClass*;
 // Required: the mod won't start without these.
 M goCreatePrimitive, goGetTransform, goGetComponent, goSetLayer, objDestroy, trGetPos, trGetRot,
     trSetPos, trSetRot, trSetScale, rendererGetMaterial, materialSetColor, netInRoom, netIsPrivate,
-    netGameMode, playerUpdate, componentGetTransform;
+    netGameMode, netRoomName, playerUpdate, componentGetTransform;
 F cachedPtr, netInstance, taggerInstance, leftHandField, rightHandField, pollerInstance, leftGrabField,
     rightGrabField, xField, yField, aField, bField, headField;
 C goClass, rendererClass, colliderClass;
@@ -246,6 +246,7 @@ bool init() {
     need(netInRoom, findMethod(net, "get_InRoom"));
     need(netIsPrivate, findMethod(net, "get_SessionIsPrivate"));
     need(netGameMode, findMethod(net, "get_GameModeString"));
+    netRoomName = findMethod(net, "get_RoomName");
     need(taggerInstance, findField(tagger, "_instance"));
     need(leftHandField, findField(tagger, "leftHandTransform"));
     need(rightHandField, findField(tagger, "rightHandTransform"));
@@ -468,6 +469,13 @@ LobbyInfo lobbyInfo() {
     auto mode = invoke(netGameMode, net, nullptr, true);
     if (mode.ok && mode.value) info.gameMode = il2cpp::toString(mode.value);
     return info;
+}
+
+std::string roomName() {
+    auto* net = singleton(netInstance);
+    if (!net || !netRoomName) return {};
+    auto name = invoke(netRoomName, net, nullptr, true);
+    return name.ok && name.value ? il2cpp::toString(name.value) : std::string();
 }
 
 void leaveLobby() {

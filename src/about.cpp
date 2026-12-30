@@ -43,6 +43,22 @@ std::unordered_map<std::string_view, Text> const& texts() {
         {"Zero Gravity Slingshot Fly [A]", {"Speeds up the way you look, without gravity pulling you down.", "Hold A to speed up. Gravity is back when you let go."}},
         {"Fly Speed", {"How fast the fly mods, dashes and drive mods move you."}},
 
+        // ---- Bot ----
+        {"Bot Status", {"Shows if your bot is there. The bot is your own second account in the Steam version of the game, with HyperViper on it.", "It updates by itself. Press it to look again."}},
+        {"Type Bot Code", {"Pairs you with your bot, so it only listens to you. You do this once.", "Type the code from Bot Link in HyperViper Steam Launcher, then press Enter."}},
+        {"Stop Bot", {"The bot stops and stands still."}},
+        {"Call Bot", {"The bot comes to the lobby you're in.", "Press it in your private or modded lobby."}},
+        {"Gorilla Human [LS + A]", {"The bot is your legs and you are the top of the body.", "Push left stick to walk and press A to jump. The bot has to be in your lobby."}},
+        {"Ride Bot [LS + A]", {"You ride on the bot's back.", "Push left stick to ride and press A to jump. The bot has to be in your lobby."}},
+        {"Drive Bot [LS + A]", {"You drive the bot around.", "Push left stick where you want it to go, seen from where you look. A makes it jump."}},
+        {"Follow Me", {"The bot runs after you and climbs over things."}},
+        {"Copy Me", {"The bot stands next to you and does what you do."}},
+        {"Mirror Me", {"The bot stands in front of you and moves like your mirror image."}},
+        {"Bot Dance", {"The bot dances where it is."}},
+        {"Record Bot Race", {"Records your run, so the bot can race you with it.", "Switch it on, run up to 3 minutes, then switch it off."}},
+        {"Bot Race", {"The bot runs the way you recorded with Record Bot Race.", "Go to the start, switch it on and race it."}},
+        {"Forget Bot Code", {"Unpairs you from the bot. It stops listening to you until you type a code again."}},
+
         // ---- Speed ----
         {"Speed Boost", {"You jump faster and further when you push off.", "Switch it on and play normally. Boost Strength sets how much."}},
         {"Grip Speed Boost [RG]", {"Speed Boost only when you want it.", "Hold right grip while you push off. Boost Strength sets how much."}},

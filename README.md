@@ -1,6 +1,6 @@
 # HyperViper Menu
 
-A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 16 categories, 417 mods
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 17 categories, 431 mods
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings. The magnifying glass opens
 a search with a keyboard, and the menu floats in front of you.
@@ -57,6 +57,7 @@ can't update launchers you already gave out.
 - Hold **A** while you press a mod to read what it does and how to use it, without switching it on. The side buttons go to
   the next one. With Right Hand Menu it is **X**, and in the ImGui Menu it works the same way.
 - **Enabled**, at the top of the first page, lists what is on. Press one there to switch it off.
+- **Bot** moves your own second account in the Steam version of the game. See Your own bot below.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
 - **Sound** plays the game's own sounds. Only you hear them.
 - **Microphone** stays muted when you want it to.
@@ -66,6 +67,23 @@ can't update launchers you already gave out.
 What you switch on is saved in the game's own folder
 (`files/hyperviper-menu.txt`). If the game closes within 10 seconds of the mods coming on, they stay
 off next time in case one of them crashed it.
+
+## Your own bot
+
+The bot is your own second account in the Steam version of the game. It only does what your headset tells it.
+
+1. Run `HyperViper Steam Launcher.exe` on Windows and press **Install and Launch**. The game needs
+   [BepInEx](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6) first.
+2. Open **Bot Link** there and switch the bot on.
+3. On the headset, open **Bot**, press **Type Bot Code** and type the code. You do that once.
+4. Be in the same private or modded lobby with both, and pick a move: Gorilla Human, Ride, Drive, Follow Me, Copy Me,
+   Mirror Me, Dance or Race.
+
+Both have to be on the same home network. The code is never sent, and without it nobody else can move the bot. It stops within a
+second when it loses the headset, and never runs in a public lobby. In the Steam game, **F8** opens a small menu.
+
+`python steam/build.py` builds the DLL and its launcher, with the .NET SDK and your own copy of the game.
+`python steam/tests/run.py` tests them.
 
 ## Building your own launcher
 
@@ -93,6 +111,8 @@ There is also a version for games patched with scotland2: run `scripts/setup.ps1
 - `src/game.cpp`, `src/il2cpp.cpp`: everything that talks to the game
 - `src/sounds.hpp`: click sounds, as audio data
 - `launcher/`: the headset app, and its tests
+- `src/bot.cpp`, `src/bot_link.cpp`: the Bot tab, and how it talks to the bot
+- `steam/`: the bot's side: the DLL for the Steam version, its launcher and their tests
 - `pc/hyperviper_server.py`: compiles and signs builds; `pc/publish.py`: puts them on GitHub
 - `tests/tests.cpp`: presses every button in a simulated game; `tests/render.py` draws the result
 

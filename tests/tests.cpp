@@ -7,6 +7,8 @@
 #include <functional>
 #include <set>
 
+#include "bot.hpp"
+#include "fake_bot.hpp"
 #include "about.hpp"
 #include "game.hpp"
 #include "imgui_menu.hpp"
@@ -90,6 +92,7 @@ std::optional<Pose> bone(Bone b) { return sim::boned && b != Bone::World ? std::
 float monkeySize() { return 1; }
 bool has(Need n) { return !sim::missing.contains(n); }
 LobbyInfo lobbyInfo() { return sim::lobby; }
+std::string roomName() { return "MYROOM7"; }
 std::optional<Input> input() { return sim::loaded ? std::optional(sim::in) : std::nullopt; }
 std::optional<Pose> hand(bool l) { return l ? sim::left : sim::right; }
 std::optional<Pose> head() { return sim::head; }
@@ -344,7 +347,7 @@ static void testEveryMod() {
             if (m && m % menu::kRows == 0) touch(menu::kNext);
             int row = int(m) % menu::kRows;
             CHECK(rowText(row) == mod.label());
-            if (all[c].alwaysAllowed) continue;
+            if (all[c].alwaysAllowed || all[c].name == "Bot") continue;  // testBot has a bot for these
             std::string before = mod.label();
             sim::in = {};
             frames(2);  // menu closed, so only things made by mods are counted
@@ -389,7 +392,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 417);  // README.md says how many
+    CHECK(total == 431);  // README.md says how many
 }
 
 static void enableAll() {
@@ -2124,7 +2127,7 @@ static void click(float x, float y) {
     sim::in.rightTrigger = 1; frames(8);
     sim::in.rightTrigger = 0; frames(8);
 }
-static void clickTab(int i) { click(140, 95.0f + 42 * static_cast<float>(i)); }
+static void clickTab(int i) { click(140, 76 + std::min(42.0f, 768.0f / static_cast<float>(categories().size() + (menuSettings.hideSearch ? 1 : 2))) * (static_cast<float>(i) + 0.45f)); }
 static void clickRow(int i, float top = 102) { click(600, top + 30 + 68 * static_cast<float>(i)); }
 static void clickKey(char id) {
     for (auto k : menu::kKeys) if (k.id == id) click(735 - k.y * 2225, 575 + (2 * menu::kKeyStep - k.z) / menu::kKeyStep * 58);
@@ -2251,6 +2254,20 @@ static void testWindow() {
     CHECK(length(sim::panel.pose.pos - sim::head.pos) < 1);
     sim::head.pos.x -= 5; frames(3);
 
+    // The bot's code is typed in the window too
+    clickTab(static_cast<int>(std::find_if(categories().begin(), categories().end(), [](auto& c) { return c.name == "Bot"; }) - categories().begin()) + 1);
+    dumpWindow("window-bot.mesh");
+    clickRow(1);
+    for (char c : {'H', 'A', 'L', 'O'}) clickKey(c);
+    clickKey(menu::kEnter);
+    CHECK(bot::code().empty());
+    clickKey(menu::kClear);
+    for (char c : {'Q', 'R', 'S', 'T', '2', '3', '4', '5'}) clickKey(c);
+    dumpWindow("window-code.mesh");
+    clickKey(menu::kEnter);
+    CHECK(bot::code() == "QRST2345" && !anyOn());
+    bot::setCode("");
+
     // Search
     int search = static_cast<int>(categories().size()) + 1;
     clickTab(search);
@@ -2351,6 +2368,162 @@ static void testMissing() {
     CHECK(sim::leaves == leaves + 1);
 }
 
+// ---- Your own bot, played by fake_bot.cpp ----
+static void testBot() {
+    using namespace botlink;
+    auto hex = [](Key const& k) { std::string s; char b[3]; for (auto v : k) std::snprintf(b, 3, "%02x", v), s += b; return s; };
+    auto bytes = [](char const* s) { return reinterpret_cast<uint8_t const*>(s); };
+    CHECK(hex(sha256(bytes("abc"), 3)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(hex(sha256(bytes("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), 56)) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    CHECK(isCode("ABCD2345") && !isCode("ABCD234") && !isCode("ABCD2340") && !isCode("abcd2345") && !isCode(""));
+
+    clean();
+    menuSettings = {};
+    std::remove("save.txt"); std::remove("save.txt.starting");
+    loadMods("save.txt");
+    CHECK(named("Bot Status").label() == "Bot Status: Type the code first");
+    pressMod("Gorilla Human [LS + A]");
+    sim::changes = 0;
+    frames(30);
+    CHECK(sim::changes == 0);  // nobody to carry you
+    pressMod("Stop Bot");
+    CHECK(!named("Gorilla Human [LS + A]").enabled);
+
+    // Typing the code, first a wrong one
+    int tab = 0, row = 0;
+    for (size_t c = 0; c < categories().size(); c++)
+        if (categories()[c].name == "Bot") tab = static_cast<int>(c) + 1;
+    for (size_t m = 0; m < categories()[size_t(tab) - 1].mods.size(); m++) if (categories()[size_t(tab) - 1].mods[m].name == "Type Bot Code") row = int(m);
+    auto open = [&] {
+        sim::in = {}; frames(3);
+        touch(menu::kBack);
+        while (rowText(0).rfind("Enabled", 0) != 0) touch(menu::kNext);
+        for (int p = 0; p < tab / menu::kRows; p++) touch(menu::kNext);
+        touch(tab % menu::kRows);
+        CHECK(rowText(row) == "Type Bot Code");
+        dump("menu-bot.tsv");
+        touch(row);
+        searchSpot = {sim::head.pos, yawOf(sim::head.rot)};
+        sim::in = {};
+        frames(30);
+    };
+    open();
+    CHECK(floatingRow(0).rfind("Code", 0) == 0 && floatingRow(1) == "8 letters, then Enter");
+    type("ABCD0000");
+    key(menu::kEnter);
+    CHECK(floatingRow(1) == "That code isn't right" && bot::code().empty());
+    key(menu::kClear);
+    type("ABCD23456");  // a ninth letter doesn't fit
+    CHECK(floatingRow(0).rfind("ABCD2345", 0) == 0 && floatingRow(0).size() == 9);
+    dumpSearch("menu-code.tsv");
+    key(menu::kEnter);
+    CHECK(bot::code() == "ABCD2345" && floatingRow(0).empty());
+    CHECK(!anyOn());
+    frames(3);
+    CHECK(named("Bot Status").label() == "Bot Status: Looking for it");
+
+    // Only a bot with the same code is found
+    FakeBot real("ABCD2345", 7), stranger("ABCD2346", 9);
+    auto last = [&] { auto all = real.take(); return all.empty() ? Bytes(140, 99) : all.back().content; };  // 99: nothing came
+    stranger.send(kFind, 1); stranger.sendRaw({1, 2, 3}); stranger.sendRaw(Bytes(500, 'H'));
+    frames(20);
+    CHECK(real.take().empty() && stranger.take().empty());
+    real.send(kFind, 1);
+    frames(72);
+    auto got = real.take();
+    CHECK(got.size() > 20 && got.size() < 40);
+    for (size_t i = 0; i < got.size(); i++) CHECK(got[i].type == kControl && got[i].session == real.session && got[i].content.size() == 123 && (!i || got[i].number > got[i - 1].number));
+    CHECK(named("Bot Status").label() == "Bot Status: Looking for it");
+    uint32_t n = 1;
+    auto answer = [&](uint8_t state) { real.send(kStatus, ++n, {state}); frames(6); };
+    stranger.send(kStatus, 5, {1});
+    frames(3);
+    CHECK(named("Bot Status").label() == "Bot Status: Looking for it");
+    answer(kReady);
+    CHECK(named("Bot Status").label() == "Bot Status: Connected");
+    answer(kLocked); CHECK(named("Bot Status").label() == "Bot Status: In a locked lobby");
+    answer(kNoRoom); CHECK(named("Bot Status").label() == "Bot Status: Not in a lobby");
+    answer(kReady);
+    real.send(kStatus, 2, {kLocked}); frames(6);  // an old message again
+    CHECK(named("Bot Status").label() == "Bot Status: Connected");
+    { auto now_ = real.session; real.session.fill(3); real.send(kStatus, 99, {kLocked}); frames(6); real.session = now_; }  // from an earlier start
+    CHECK(named("Bot Status").label() == "Bot Status: Connected");
+
+    // Every move reaches it, one at a time
+    char const* moves[]{"Gorilla Human [LS + A]", "Drive Bot [LS + A]", "Follow Me", "Copy Me", "Mirror Me", "Ride Bot [LS + A]", "Bot Dance", "Record Bot Race", "Bot Race"};
+    for (int i = 0; i < 9; i++) {
+        pressMod(moves[i]);
+        answer(kReady);
+        int on = 0;
+        for (auto* m : moves) on += named(m).running;
+        auto c = last();
+        CHECK(on == 1 && !c.empty() && c[0] == i + 1);
+    }
+    pressMod("Stop Bot");
+    answer(kReady);
+    CHECK(last()[0] == 0);
+    sim::in.a = true; sim::in.leftStick = {0.5f, -0.25f};
+    answer(kReady);
+    { auto c = last(); float x, y; std::memcpy(&x, &c[2], 4); std::memcpy(&y, &c[6], 4); CHECK(c[1] == kJump && x == 0.5f && y == -0.25f); }
+    sim::in = {};
+    pressMod("Call Bot");
+    answer(kReady);
+    { auto c = last(); CHECK(c[1] == kCome && std::string(c.begin() + 123, c.end()) == "MYROOM7"); }
+    frames(80); answer(kReady);
+    CHECK(last()[1] == 0);
+
+    // Gorilla Human holds you up, walks with the stick and jumps. The simulated ground is 10 m below your head.
+    pressMod("Gorilla Human [LS + A]");
+    sim::wallAt = 1.25f; sim::vel = {0, -3, 0};
+    answer(kReady);
+    CHECK(std::fabs(sim::vel.y) < 0.01f);
+    sim::wallAt = 1.05f; answer(kReady); CHECK(sim::vel.y > 1.5f);
+    sim::wallAt = 1.45f; answer(kReady); CHECK(sim::vel.y < -1.5f);
+    sim::wallAt = 1.25f; sim::in.leftStick = {0, 1};
+    for (int i = 0; i < 10; i++) answer(kReady);
+    { Vec3 d = flat(forward(sim::head.rot)); CHECK(std::fabs(dot(sim::vel, d) - 4) < 0.1f); }
+    sim::in = {}; sim::in.a = true; frames(1);
+    CHECK(sim::vel.y == 5.5f);
+    sim::wallAt = 1.9f; sim::vel.y = -2; answer(kReady);
+    CHECK(sim::vel.y == -2);   // falls by itself
+    sim::wallAt = 1.25f; answer(kReady);
+    CHECK(std::fabs(sim::vel.y) < 0.01f);
+    // It lets go of you when the bot is gone
+    sim::in = {}; frames(120); sim::vel.y = -3; frames(5);
+    CHECK(sim::vel.y == -3 && named("Bot Status").label() == "Bot Status: Looking for it");
+    sim::wallAt = -1;
+    pressMod("Stop Bot");
+
+    // The bot starts again, with new numbers
+    frames(72 * 6); real.take();
+    CHECK((frames(72), real.take().empty()));  // nobody there, so nothing is sent
+    real.session.fill(8); n = 0;
+    real.send(kFind, 1); frames(3); answer(kReady);
+    CHECK(named("Bot Status").label() == "Bot Status: Connected");
+
+    // A public lobby: not a word
+    pressMod("Follow Me");
+    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"};
+    frames(3); real.take();
+    real.send(kFind, 50); answer(kReady); frames(72);
+    CHECK(real.take().empty());
+    sim::lobby = {true, true, "x"};
+    frames(3); real.send(kFind, 60); frames(6); n = 60; answer(kReady);
+    CHECK(last()[0] == 3);
+
+    // The code is still there after a restart
+    bot::setCode("");
+    loadMods("save.txt");
+    CHECK(bot::code() == "ABCD2345");
+    pressMod("Forget Bot Code");
+    CHECK(bot::code().empty() && !exists("save.txt.starting"));
+    std::ifstream saved("save.txt");
+    CHECK(std::string(std::istreambuf_iterator<char>(saved), {}).find("ABCD2345") == std::string::npos);
+    touch(menu::kBack);
+    while (rowText(0).rfind("Enabled", 0) != 0) touch(menu::kNext);
+    clean();
+}
+
 int main() {
     testLobby();
     testLayout();
@@ -2376,6 +2549,7 @@ int main() {
     testEnabledTab();
     testAbout();
     testMenuSettings();
+    testBot();
     testLateStart();
     testMissing();
     CHECK(sim::clicks > 100);

@@ -42,9 +42,9 @@ bool button(char const* name, ImVec2 size, ImVec4 base, char const* id) {
     return clicked;
 }
 
-bool tab(char const* name, bool open) {
+bool tab(char const* name, bool open, float height) {
     auto* d = ImGui::GetWindowDrawList();
-    ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, 38};
+    ImVec2 a = ImGui::GetCursorScreenPos(), size{ImGui::GetContentRegionAvail().x, height};
     bool clicked = ImGui::InvisibleButton("tab", size), over = ImGui::IsItemHovered();
     ImVec2 b{a.x + size.x, a.y + size.y};
     if (open) gradient(d, a, b, look.on, blend(look.on, kBlack, 0.4f), 13);
@@ -196,9 +196,10 @@ Clicked draw(Pointer const& p, View const& view, float dt) {
     ImGui::SetCursorPos({16, 76});
     ImGui::BeginChild("tabs", {244, kHeight - 92.0f});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{8, 4});
+    float height = std::min(38.0f, (kHeight - 92.0f) / static_cast<float>(view.tabs.size()) - 4);  // all of them fit
     for (int i = 0; i < static_cast<int>(view.tabs.size()); i++) {
         ImGui::PushID(i);
-        if (tab(view.tabs[static_cast<size_t>(i)].c_str(), i == view.tab)) result.tab = i;
+        if (tab(view.tabs[static_cast<size_t>(i)].c_str(), i == view.tab, height)) result.tab = i;
         ImGui::PopID();
     }
     ImGui::PopStyleVar();
@@ -226,7 +227,7 @@ Clicked draw(Pointer const& p, View const& view, float dt) {
         ImGui::EndChild();
         d->AddRectFilled({290, y}, {kWidth - 20.0f, y + 54}, IM_COL32(0, 0, 0, 150), 14);
         d->AddText({310, y + 27 - ImGui::GetFontSize() / 2}, color(view.query.empty() ? look.dim : look.text),
-                   view.query.empty() ? "Search" : (view.query + (std::fmod(ImGui::GetTime(), 1.0) < 0.5 ? "|" : "")).c_str());
+                   view.query.empty() ? view.prompt.c_str() : (view.query + (std::fmod(ImGui::GetTime(), 1.0) < 0.5 ? "|" : "")).c_str());
         y += 64, bottom = 322;
     }
     ImGui::SetCursorPos({290, y});

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "about.hpp"
+#include "bot.hpp"
 #include "game.hpp"
 #include "imgui_menu.hpp"
 #include "log.hpp"
@@ -31,6 +32,8 @@ menu::Navigator nav;
 menu::Finger fingers[2];  // right, left
 bool searching = false;   // the menu floats and the keyboard is out
 std::string query;
+bool coding = false;      // the keyboard is for the bot's pairing code
+bool wrongCode = false;
 int foundPage = 0;
 menu::Spot spot;          // where your head was when they were put there
 double quietUntil = 0;    // buttons that just appeared around your hand don't count as pressed
@@ -101,6 +104,7 @@ std::string plain(std::string const& name) {  // only letters and digits, so "wa
 std::vector<Mod*> foundMods() {
     struct Match { bool later; std::string name; Mod* mod; };
     std::vector<Match> matches;
+    if (coding) return {};
     std::string want = plain(query);
     for (auto& c : categories())
         for (auto& m : c.mods) {
@@ -113,6 +117,9 @@ std::vector<Mod*> foundMods() {
     std::vector<Mod*> list;
     for (auto& m : matches) list.push_back(m.mod);
     return list;
+}
+char const* nothingFound() {
+    return !coding ? "No results found" : wrongCode ? "That code isn't right" : "8 letters, then Enter";
 }
 // The search box takes the first row.
 int firstRow() { return searching ? 1 : 0; }
@@ -354,7 +361,7 @@ public:
         if (dirty) refresh(theme);
         bool blink = std::fmod(now, 1.0) < 0.5;
         if (searching && !::about && (changed || blink != blink_)) {
-            rows_[0].text.setText(query.empty() ? (blink ? "Search|" : "Search ") : query + (blink ? "|" : " "));
+            rows_[0].text.setText(query.empty() ? (coding ? "Code" : "Search") + std::string(blink ? "|" : " ") : query + (blink ? "|" : " "));
             blink_ = blink;
         }
         dirty = false;
@@ -467,7 +474,7 @@ private:
         int count = itemCount(), pages = menu::Navigator::pages(count, rowsShown());
         std::string page = std::to_string(openPage() + 1), title;
         if (!menuSettings.hideTitle)
-            title = searching ? "Search" : main ? "HyperViper Menu" : nav.category == kEnabledTab ? "Enabled" : openCategory().name;
+            title = coding ? "Bot Code" : searching ? "Search" : main ? "HyperViper Menu" : nav.category == kEnabledTab ? "Enabled" : openCategory().name;
         if (::about) title = ::about->name;
         else if (!menuSettings.hidePages) title += (title.empty() ? "" : " ") + ("<color=white>[" + page + "]</color>");
         title_.setText(styled(title));
@@ -488,7 +495,7 @@ private:
             int item = itemAt(i);
             if (!::about && item >= count) {
                 bool empty = (searching || nav.category == kEnabledTab) && count == 0 && i == firstRow();
-                set(i, empty, searching ? "No results found" : "Nothing is on yet", theme.off, theme.text);
+                set(i, empty, searching ? nothingFound() : "Nothing is on yet", theme.off, theme.text);
                 continue;
             }
             if (main && !::about) { set(i, true, mainRow(item), theme.off, theme.text); continue; }
@@ -555,6 +562,7 @@ void feedback(bool left, bool key = false) {
 void putInFront(Frame const& f) { spot = {f.head.pos, yawOf(f.head.rot)}; }
 void search(bool on, Frame const& f) {
     searching = on;
+    coding = wrongCode = false;
     query.clear();
     foundPage = 0;
     about = nullptr;
@@ -564,17 +572,34 @@ void search(bool on, Frame const& f) {
     view.grow();
 }
 
+void askForCode(Frame const& f) {
+    if (!menuSettings.imgui || !game::has(game::Need::Panel)) search(true, f);
+    query.clear();
+    about = nullptr;
+    coding = true, wrongCode = false;
+}
+void enterCode(Frame const& f) {
+    if (!bot::setCode(query)) { wrongCode = true; return; }
+    saveMods();
+    if (searching) search(false, f);
+    coding = false;
+    query.clear();
+}
+
 // Every mod is switched from here, so none can be while the lobby doesn't allow it.
 bool pressMod(Mod& mod, Frame& f) {
     if (!unlocked(mod)) return false;
     press(mod, f);
+    if (bot::wantsCode()) askForCode(f);
     return true;
 }
 
 void typeKey(char id) {
     about = nullptr;
+    wrongCode = false;
     if (id == menu::kClear) query.clear();
     else if (id == menu::kErase) { if (!query.empty()) query.pop_back(); }
+    else if (coding) { if (id != ' ' && query.size() < 8) query += id; }
     else if (query.size() < menu::kMaxQuery) query += static_cast<char>(std::tolower(static_cast<unsigned char>(id)));
 }
 
@@ -582,7 +607,8 @@ void onKey(int key, bool left, Frame& f) {
     char id = menu::kKeys[static_cast<size_t>(key)].id;
     keyboard.flash(key, f.time);
     feedback(left, true);
-    if (id == menu::kEnter) {
+    if (id == menu::kEnter && coding) enterCode(f);
+    else if (id == menu::kEnter) {
         auto found = foundMods();
         if (found.empty() || !pressMod(*found[0], f)) return;
     } else if (id == menu::kClose) search(false, f);
@@ -644,7 +670,7 @@ public:
         panel_.setVisible(true);
     }
     void close() {
-        open_ = dragging_ = asked_ = wasDown_ = false;
+        open_ = dragging_ = asked_ = wasDown_ = coding = false;
         about = nullptr;
         panel_.setVisible(false);
         beam_.setVisible(false);
@@ -676,6 +702,7 @@ public:
         if (did.tab >= 0) {
             tab_ = did.tab;
             about = nullptr;
+            coding = false;
             query.clear();
             feedback(left);
         } else if (did.leave) {
@@ -686,7 +713,9 @@ public:
             feedback(left);
         } else if (did.key) {
             feedback(left, true);
-            if (did.key == menu::kClose) { tab_ = kEnabledTab; query.clear(); }
+            if (did.key == menu::kClose && coding) { coding = false; query.clear(); }
+            else if (did.key == menu::kEnter && coding) enterCode(f);
+            else if (did.key == menu::kClose) { tab_ = kEnabledTab; query.clear(); }
             else if (did.key != menu::kEnter) typeKey(did.key);
             else if (auto found = foundMods(); !found.empty()) pressMod(*found[0], f);
         } else if (did.row >= 0 && did.row < static_cast<int>(mods.size())) {
@@ -760,8 +789,9 @@ private:
         if (!menuSettings.hideSearch) v.tabs.push_back("Search");
         tab_ = std::min(tab_, static_cast<int>(v.tabs.size()) - 1);
         v.tab = tab_;
-        v.searching = tab_ == find;
+        v.searching = tab_ == find || coding;
         v.query = query;
+        v.prompt = coding ? "Code" : "Search";
         v.hint = "Hold " + std::string(askButton()) + ": info";
         if (about) {
             auto words = aboutMod(*about);
@@ -777,7 +807,7 @@ private:
         for (auto* m : mods) {
             imgui_menu::Row r;
             r.kind = m->kind == Mod::Toggle ? r.Toggle : m->kind == Mod::Action ? r.Action : r.Choice;
-            r.name = m->name;
+            r.name = m->note ? m->label() : m->name;
             if (m->kind == Mod::Choice) r.value = m->options[static_cast<size_t>(*m->value)];
             r.on = m->enabled;
             r.id = m;
@@ -786,7 +816,7 @@ private:
             r.usable = r.note.empty();
             v.rows.push_back(std::move(r));
         }
-        v.empty = v.searching ? "No results found" : "Nothing is on yet";
+        v.empty = v.searching ? nothingFound() : "Nothing is on yet";
         if (f.time - statusAt_ > (menuSettings.slowFps ? 3 : 0.5) || shownLobby_ != lobby) {
             statusAt_ = f.time;
             shownLobby_ = lobby;
@@ -819,6 +849,8 @@ void updateMenu(Frame& f) {
     asking = f.in.a || (menuSettings.rightHand && f.in.x);
     takeForMenu(f.in);
     aimed = false;
+    static std::string botStatus;
+    if (botStatus != bot::status()) botStatus = bot::status(), view.dirty = true;
     static bool windowed = menuSettings.imgui;
     if (menuSettings.imgui && window.usable()) {
         if (searching) search(false, f);

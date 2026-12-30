@@ -33,6 +33,7 @@ enum class Need {
 bool has(Need n);
 
 LobbyInfo lobbyInfo();
+std::string roomName();  // the code of the lobby you're in
 std::optional<Input> input();
 std::optional<Pose> hand(bool left);
 std::optional<Pose> head();

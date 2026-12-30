@@ -13,7 +13,7 @@ from pathlib import Path
 import hyperviper_server as hv
 
 SHARED = [".gitattributes", ".gitignore", "CMakeLists.txt", "HyperViper Server.pyw", "LICENSE", "README.md",
-          "dev-build.bat", "launcher", "pc", "scripts", "src", "tests"]
+          "dev-build.bat", "launcher", "pc", "scripts", "src", "steam", "tests"]
 SETTING = "github.txt"
 
 

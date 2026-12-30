@@ -29,6 +29,7 @@ struct Mod {
     std::vector<char const*> options;
     bool enabled = false;             // you switched it on; remembered and saved
     bool running = false;             // it is on and active in the game
+    char const* (*note)() = nullptr;  // shown after the name
 
     std::string label() const;
 };
@@ -42,6 +43,7 @@ struct Category {
 std::vector<Category>& categories();
 void press(Mod& m, Frame& f);
 void turnAllOff();
+void saveMods();
 void pauseMods();            // undoes every mod's effect but remembers which were on
 void resumeMods();
 // Reads what was saved last time and saves to the same file from then on.

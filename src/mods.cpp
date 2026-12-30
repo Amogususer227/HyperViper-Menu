@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "bot.hpp"
 #include "log.hpp"
 #include "menu_state.hpp"
 #include "rig.hpp"
@@ -23,6 +24,7 @@ MenuSettings menuSettings;
 bool menuOpen = false;
 
 std::string Mod::label() const {
+    if (note) return name + ": " + note();
     return kind == Choice ? name + ": " + options[static_cast<size_t>(*value)] : name;
 }
 
@@ -1156,6 +1158,7 @@ std::vector<Category> build() {
         flag<&hudName>("Nickname Overlay", Need::Nickname), flag<&hudNameLength>("Nickname Length Overlay", Need::Nickname), flag<&hudColor>("Color Overlay", Need::Rig),
         flag<&hudGravity>("Gravity Overlay", Need::Gravity), flag<&hudTimeScale>("Time Scale Overlay", Need::Clock), flag<&hudBeat>("Heartbeat Overlay"),
         flag<&hudPing>("Ping Overlay", Need::Ping)}) all.back().mods.push_back(m);
+    all.push_back(bot::category());
     all.push_back({"World", {
         action("Morning", Need::Sky, [](Frame&) { game::setTimeOfDay(1); }),
         action("Day", Need::Sky, [](Frame&) { game::setTimeOfDay(3); }),
@@ -1305,6 +1308,7 @@ void endGuard() {
     guardUntil = 0;
 }
 
+constexpr char const* kBotCode = "Bot Pairing Code";
 void save() {
     if (savePath.empty()) return;
     std::string temp = savePath + ".new";
@@ -1315,6 +1319,7 @@ void save() {
                 if (m.kind == Mod::Choice) out << m.name << '\t' << m.options[static_cast<size_t>(*m.value)] << '\n';
                 if (m.kind == Mod::Toggle && m.enabled) out << m.name << "\ton\n";
             }
+        if (!bot::code().empty()) out << kBotCode << '\t' << bot::code() << '\n';
         if (!out.flush()) { LOGE("couldn't save settings"); return; }
     }
     // Replaced in one step, so closing the game midway can't leave half a file.
@@ -1324,6 +1329,8 @@ void save() {
 }
 
 }  // namespace
+
+void saveMods() { save(); }
 
 double frameWait(double now) {
     if (!holdBack) return 0;
@@ -1435,6 +1442,7 @@ void press(Mod& m, Frame& f) {
 
 void pauseMods() {
     endGuard();
+    bot::pause();
     for (auto& c : categories())
         if (!c.alwaysAllowed)
             for (auto& m : c.mods) setRunning(m, false);
@@ -1479,6 +1487,7 @@ void loadMods(std::string const& path, std::string const& oldPath) {
         size_t tab = line.find('\t');
         if (tab == line.npos) continue;
         std::string name = line.substr(0, tab), value = line.substr(tab + 1);
+        if (name == kBotCode) bot::setCode(value);
         if (renamed && name == "Theme") continue;  // start on the new main theme
         for (auto& c : categories())
             for (auto& m : c.mods) {
@@ -1513,6 +1522,7 @@ void tickMods(Frame& f) {
     for (auto& c : categories())
         for (auto& m : c.mods)
             if (m.running && m.tick) m.tick(f);
+    bot::tick(f);
     game::setCollisions(!noclipWanted);
     for (auto* p : {&ice, &leftovers, &trails, &crumbs, &sparks, &floors, &shots}) p->expire();
     hud(f);
