@@ -71,8 +71,9 @@ C bendClass, voiceClass, ambienceClass;
 bool monkeyHidden = false;
 // For other menu users
 // Projectiles
-C shotClass, catchClass;
-F poolsInstance, shotKnock;
+C shotClass, catchClass, throwClass, growingClass;
+F poolsInstance, shotKnock, dockField, rightThrows, throwPrefab, throwIndex;
+M getHeld, setHeld, trackShot, sendShot, itemOfThrow, itemAllowed;
 M goGetTag, poolThere, poolTake, poolPut, shotLaunch;
 M rigPerson, netRef, photonActor;
 C punPlayer;
@@ -439,6 +440,18 @@ bool init() {
         poolPut = findMethod(pools, "Destroy", {"UnityEngine.GameObject"});
         poolTake = findMethod(pools, "Instantiate", {"UnityEngine.GameObject", V3, Q, BOOL});
     }
+    throwClass = findClass(kGame, "", "SnowballThrowable");
+    growingClass = findClass(kGame, "", "GrowingSnowballThrowable");
+    throwPrefab = findField(throwClass, "projectilePrefab");
+    throwIndex = findField(throwClass, "throwableMakerIndex");
+    dockField = findField(rigClass, "myBodyDockPositions");
+    rightThrows = findField(findClass(kGame, "", "BodyDockPositions"), "rightHandThrowables");
+    getHeld = findMethod(rigClass, "get_RightThrowableProjectileIndex");
+    setHeld = findMethod(rigClass, "set_RightThrowableProjectileIndex", {INT});
+    itemAllowed = findMethod(rigClass, "IsItemAllowed", {"System.String"});
+    itemOfThrow = il2cpp::findAnyMethod(findClass(kGame, "", "CosmeticsV2Spawner_Dirty"), "GetPlayfabIdFromThrowableIndex", 3);
+    trackShot = il2cpp::findAnyMethod(findClass(kGame, "", "ProjectileTracker"), "AddAndIncrementLocalProjectile", 4);
+    sendShot = il2cpp::findAnyMethod(findClass(kGame, "", "RoomSystem"), "SendLaunchProjectile", 9);
     shotKnock = findField(shotClass, "aoeKnockbackConfig");
     goGetTag = findMethod(goClass, "get_tag");
     shotLaunch = findMethod(shotClass, "Launch", {V3, V3, "NetPlayer", BOOL, BOOL, INT, FLT, BOOL, COL});
@@ -1521,7 +1534,67 @@ void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) {
     if (shot) call(shotLaunch, shot, at, vel, nobody, false, false, 0, monkeySize(), false, Color{1, 1, 1, 1});
     shots.push_back({std::move(go), std::move(catcher)});
 }
+namespace {
+struct Throwable { std::string id; int index; };
+std::vector<Throwable> throwables() {  // that your right hand can throw, and that are free or yours
+    std::vector<Throwable> all;
+    auto* r = singleton(localRig);
+    if (!r || !throwClass || !throwPrefab || !throwIndex || !dockField || !rightThrows || !getHeld || !setHeld || !itemAllowed || !itemOfThrow || !trackShot || !sendShot) return all;
+    Items things(field<Il2CppObject*>(field<Il2CppObject*>(r, dockField), rightThrows));
+    for (size_t i = 0; i < things.size(); i++) {
+        auto* s = isAlive(things[i]) ? call(goGetComponent, things[i], il2cpp::typeObject(throwClass)) : nullptr;
+        if (!isAlive(s) || il2cpp::classOf(s) == growingClass) continue;  // those are shared in another way
+        auto* prefab = field<Il2CppObject*>(s, throwPrefab);
+        int index = field<int>(s, throwIndex, -1);
+        if (!isAlive(prefab) || index < 0) continue;
+        bool left = false;
+        Il2CppObject* item = nullptr;
+        void* args[]{&left, &index, &item};
+        auto* answer = il2cpp::invoke(itemOfThrow, nullptr, args).value;
+        if (!answer) continue;
+        if (*static_cast<bool*>(il2cpp::unboxRaw(answer)) && (!item || !get<bool>(itemAllowed, r, item).value_or(false))) continue;
+        all.push_back({textOf(goGetTag, prefab), index});
+    }
+    return all;
+}
+int held = -1, heldFrames = 0, heldLeft = 0;
+constexpr int kHeard = 30;  // frames. The game shares what you hold about ten times a second.
+void letGo() {
+    auto* r = held >= 0 ? singleton(localRig) : nullptr;
+    if (r && get<int>(getHeld, r).value_or(-1) == held) call(setHeld, r, -1);
+    held = -1, heldFrames = 0;
+}
+}  // namespace
+void holdProjectile(std::string const& id) {
+    static std::string last;
+    auto* r = has(Need::Projectiles) ? singleton(localRig) : nullptr;
+    if (!r) return;
+    heldLeft = 60;
+    if (held >= 0 && id == last && get<int>(getHeld, r).value_or(-1) == held) return;
+    if (held < 0 && heldFrames < 0) { heldFrames++; return; }  // nothing to throw: don't look every frame
+    auto all = throwables();
+    int now = all.empty() ? -1 : get<int>(getHeld, r).value_or(-1);
+    if (all.empty() || (now >= 0 && now != held)) { held = -1, heldFrames = -60; return; }  // or you really hold something
+    auto at = std::find_if(all.begin(), all.end(), [&id](auto& t) { return t.id == id; });
+    last = id;
+    int index = (at == all.end() ? all.front() : *at).index;
+    if (index != now) heldFrames = 0;
+    held = index;
+    call(setHeld, r, index);
+}
+bool throwForEveryone(Vec3 at, Vec3 vel) {
+    if (held < 0 || heldFrames < kHeard || shots.empty() || !isAlive(shots.back().object.get())) return false;
+    auto* shot = call(goGetComponent, shots.back().object.get(), il2cpp::typeObject(shotClass));
+    auto number = isAlive(shot) ? get<int>(trackShot, nullptr, shot, vel, at, monkeySize()) : std::nullopt;
+    if (!number) return false;
+    constexpr int kRightHand = 2;
+    uint8_t white = 255;
+    call(sendShot, nullptr, at, vel, kRightHand, *number, false, white, white, white, white);
+    return true;
+}
 void tidyProjectiles() {
+    if (held >= 0) heldFrames++;
+    if (heldLeft > 0 && --heldLeft == 0) letGo();
     std::erase_if(shots, [](Shot& s) {
         bool alive = isAlive(s.object.get());
         if (alive && active(s.object.get())) return false;

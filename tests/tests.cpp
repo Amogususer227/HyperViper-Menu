@@ -90,7 +90,9 @@ std::map<int, Player> players;
 std::string note;
 std::vector<game::Projectile> throwables{{"SnowballProjectile", "SnowballProjectile(Clone)"}, {"WaterBalloon", "WaterBalloonProjectile"}, {"Rock", "LavaRockProjectile"}, {"Rock2", "LavaRock_Projectile"}};
 struct Shot { std::string id; Vec3 at, vel; };
-std::vector<Shot> thrown;
+std::vector<Shot> thrown, lobbyThrows;
+std::string holds;
+bool deaf = false;
 int sent = 0;           // messages to the game's server
 bool stuck = false;     // it doesn't take the note away
 void (*posed)() = nullptr;
@@ -118,6 +120,8 @@ std::vector<Note> notes() {
 Color monkeyColor(int who) { if (who != kMe) return {0.1f, 0.9f, 0.2f, 1}; return {0.75f, 0.42f, 0.25f, 1}; }
 std::vector<Projectile> projectiles() { return sim::throwables; }
 void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) { sim::thrown.push_back({id, at, vel}); sim::changes++; }
+void holdProjectile(std::string const& id) { sim::holds = id; }
+bool throwForEveryone(Vec3 at, Vec3 vel) { if (sim::deaf) return false; sim::lobbyThrows.push_back({sim::holds, at, vel}); return true; }
 void tidyProjectiles() {}
 char const* othersMissing() { return sim::missing.contains(Need::Others) ? "PostTick" : nullptr; }
 std::string othersDetails() { return othersMissing() ? "Player has get_Other" : ""; }
@@ -2921,7 +2925,27 @@ static void testProjectiles() {
     sim::throwables = all;
     seconds(3);
     CHECK(!sim::thrown.empty() && sim::thrown.back().id == "SnowballProjectile");
-    // Other menu users see them: their menu makes the same ones from your hand
+    // Everyone in the lobby sees three a second, from your hand, however many mods are on
+    click("Projectile Launcher [RG]");
+    for (auto* name : {"Spam Projectile [A]", "Projectile Launcher [RG]", "Projectile Gun [RG + RT]"}) {
+        sim::in = {}, click(name), sim::lobbyThrows.clear(), seconds(1);
+        CHECK(sim::lobbyThrows.empty());
+        sim::in = {.rightGrab = true, .rightTrigger = 1}, sim::in.a = true;
+        seconds(4);
+        CHECK(sim::lobbyThrows.size() >= 11 && sim::lobbyThrows.size() <= 13);
+        for (auto& s : sim::lobbyThrows) CHECK(s.id == "SnowballProjectile" && length(s.at - sim::right.pos) < 0.3f && length(s.vel) > 5 && length(s.vel) < 51);
+        click(name);
+    }
+    click("Random Projectile"), click("Spam Projectile [A]"), click("Projectile Launcher [RG]");
+    sim::lobbyThrows.clear(), seconds(10);
+    kinds.clear();
+    for (auto& s : sim::lobbyThrows) kinds.insert(s.id);
+    CHECK(kinds.size() == 4 && sim::lobbyThrows.size() <= 31);
+    click("Random Projectile");
+    sim::deaf = true, sim::lobbyThrows.clear(), seconds(1), sim::deaf = false, frames(1);
+    CHECK(sim::lobbyThrows.size() == 1);  // as soon as it can
+    click("Spam Projectile [A]");
+    // Other menu users see all of them: their menu makes the same ones from your hand
     click("Projectile Launcher [RG]");
     sim::in = {}, sim::players.clear();
     seconds(3);
@@ -2961,8 +2985,8 @@ static void testProjectiles() {
     sim::in = {.rightGrab = true};
     // Not in a public lobby
     sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
-    frames(3), sim::thrown.clear(), seconds(2);
-    CHECK(sim::thrown.empty());
+    frames(3), sim::thrown.clear(), sim::lobbyThrows.clear(), seconds(2);
+    CHECK(sim::thrown.empty() && sim::lobbyThrows.empty());
     clean();
     sim::right = {{5, 5, 5}, {}};
 }

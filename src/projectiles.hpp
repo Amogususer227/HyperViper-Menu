@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Projectiles tab: the game's own throwables, thrown by the menu.
-// They are never sent to the lobby. The note that menu users share (others.hpp) says that you are throwing, and their
-// menus then make the same projectiles from your hand.
+// Three a second are the game's own throws, which everyone in the lobby sees. The rest are only made on your side. The
+// note that menu users share (others.hpp) says that you are throwing, so their menus make all of them.
 #pragma once
 #include <string>
 

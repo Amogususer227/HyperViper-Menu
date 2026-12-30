@@ -37,6 +37,9 @@ namespace {
 constexpr double kPause = 1 / 15.0;  // fifteen a second
 constexpr float kSpeed = 60, kDrop = 6;
 constexpr size_t kMostThrowers = 3;
+// What everyone in the lobby sees. Each is a message to all of them, so there are only as many as by hand.
+constexpr double kLobbyPause = 1 / 3.0;
+constexpr float kLobbySpeed = 50;    // the game shows no more
 constexpr float kOut = 0.25f;       // so it doesn't start inside your hand or a wall
 
 std::vector<game::Projectile> all;
@@ -106,6 +109,21 @@ void yourFire(Frame& f, int kind, props::Every& ready, Pose const& hand, Vec3 ve
     if (kind == Firing::Gun) yours.left = menuSettings.gunLeft;
     props::clock_ = f.time;
     if (ready(kPause)) fire(kind, hand, vel, yours.what, f.time);
+
+    static std::string held;
+    static double thrownAt = -100;
+    if (all.empty()) return;
+    auto any = [] { return all[static_cast<size_t>(std::rand()) % all.size()].id; };
+    if (!anyone) held = all[static_cast<size_t>(at)].id;
+    else if (held.empty()) held = any();
+    game::holdProjectile(held);
+    if (f.time >= thrownAt && f.time - thrownAt < kLobbyPause) return;
+    Vec3 way = pointing(hand);
+    bool thrown = kind == Firing::Drop ? game::throwForEveryone(hand.pos - Vec3{0, kOut, 0}, vel - Vec3{0, kDrop, 0})
+                                       : game::throwForEveryone(hand.pos + way * kOut, vel + way * kLobbySpeed);
+    if (!thrown) return;
+    thrownAt = f.time;
+    if (anyone) held = any();
 }
 
 struct Thrower { std::array<props::Every, 3> ready; double seen = 0; };

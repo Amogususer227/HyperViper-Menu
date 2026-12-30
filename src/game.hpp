@@ -227,6 +227,11 @@ struct Projectile { std::string id, name; };
 std::vector<Projectile> projectiles();
 // Nobody is its owner. So it isn't sent to the lobby, and it can't count as a hit on anyone.
 void launchProjectile(std::string const& id, Vec3 at, Vec3 vel);
+// The same throw as the game's own snowballs, which the game shows to everyone in the lobby, with the menu or without.
+// They see what your right hand holds, so say what that is every frame first. If the lobby can't be shown that
+// one, because it is a cosmetic that isn't yours or can't be thrown by hand, it is another one.
+void holdProjectile(std::string const& id);
+bool throwForEveryone(Vec3 at, Vec3 vel);  // false while the lobby hasn't heard what you hold. Goes with the last launchProjectile.
 void tidyProjectiles();  // every frame, in any lobby
 
 // ---- Other menu users ----
