@@ -552,8 +552,7 @@ bool has(Need n) {
         case Need::Gravity: return physicsGravity;
         case Need::Clock: return timeGetScale;
         case Need::Ping: return photonPing;
-        case Need::Projectiles: return shotClass && shotKnock && poolsInstance && poolThere && poolTake && poolPut && goGetTag && objName && shotLaunch && componentGetObject && goGetActive &&
-                                       behaviourSetEnabled && (findAll1 || findAll2 || findAll3);
+        case Need::Projectiles: return shotClass && shotKnock && poolsInstance && poolThere && poolTake && poolPut && goGetTag && objName && shotLaunch && componentGetObject && goGetActive && behaviourSetEnabled;
         case Need::Others: return !othersMissing();
         case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
@@ -1567,9 +1566,6 @@ std::vector<Projectile> projectiles() {
         kinds.push_back({id, il2cpp::Ref(go)});
         all.push_back({id, textOf(objName, go)});
     };
-    Items found(findAll(shotClass));
-    for (size_t i = 0; i < found.size(); i++)
-        if (auto* go = isAlive(found[i]) ? call(componentGetObject, found[i]) : nullptr) add(go);
     if (auto* r = cantShow() ? nullptr : singleton(localRig)) findAllowed(r);  // new ones can have come
     for (auto& t : throwables()) add(t.prefab);
     return all;
@@ -1632,7 +1628,8 @@ void holdProjectile(std::string const& id) {
     if (at == all.end()) at = std::find_if(all.begin(), all.end(), [](auto& t) { return t.id.find("nowball") != std::string::npos; });
     if (at == all.end()) at = all.begin();
     if (at == all.end() || at->index == held) return;
-    held = at->index, heldFrames = 0, heldId = at->id;
+    if (held < 0) heldFrames = 0;  // after another one, they see that a moment longer
+    held = at->index, heldId = at->id;
     call(setHeld, r, held);
 }
 std::string lobbySees() {

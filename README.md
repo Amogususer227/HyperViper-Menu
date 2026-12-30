@@ -59,7 +59,7 @@ can't update launchers you already gave out.
 - **Enabled**, at the top of the first page, lists what is on. Press one there to switch it off.
 - **Bot** moves your own second account in the Steam version of the game. See Your own bot below.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
-- **Projectiles** drops, launches or places the game's own throwables. Everyone in the lobby sees 3 a second. You and other HyperViper users see all 15.
+- **Projectiles** drops, launches or places the game's own throwables. Everyone in the lobby sees them.
 - **Sound** plays the game's own sounds. Only you hear them.
 - **Microphone** stays muted when you want it to.
 - **Return** goes back to the categories. **Disconnect** leaves the lobby.

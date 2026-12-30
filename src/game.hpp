@@ -222,7 +222,7 @@ private:
 bool whenPosed(void (*posed)());
 
 // ---- Projectiles ----
-// The throwables that the game has loaded, each once
+// What the lobby can be shown and the game has loaded, each once. It starts to load the rest.
 struct Projectile { std::string id, name; };
 std::vector<Projectile> projectiles();
 // Nobody is its owner. So it isn't sent to the lobby, and it can't count as a hit on anyone.
