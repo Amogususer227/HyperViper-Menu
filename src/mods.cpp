@@ -47,6 +47,7 @@ constexpr Vec3 kUp{0, 1, 0};
 
 // ---- Making a mod ----
 using K = Mod::Kind;
+constexpr int kFreezeGroup = 7001, kTagGroup = 7002;
 Mod toggle(char const* n, Need need, void (*tick)(Frame&), void (*off)() = nullptr, void (*on)() = nullptr, int group = 0) {
     return {n, K::Toggle, need, tick, on, off, group, nullptr, {}, false};
 }
@@ -868,7 +869,7 @@ std::vector<Category> build() {
         toggle("Ground Helper [RG]", Need::Move, [](Frame& f) { if (f.in.rightGrab) f.vel.y = std::min(f.vel.y, 0.0f); }),
         toggle("Timer", Need::TimeScale, [](Frame&) { game::setTimeScale(kTimers[timerSpeed]); }, [] { game::setTimeScale(1); }, nullptr, kTime),
         choice("Timer Speed", &timerSpeed, {"0.1x", "0.5x", "0.75x", "1.25x", "1.5x", "2x"}),
-        toggle("Freeze Movement", Need::Freeze, [](Frame&) { game::setFrozen(true); }, [] { game::setFrozen(false); }),
+        toggle("Freeze Movement", Need::Freeze, [](Frame&) { game::setFrozen(true); }, [] { game::setFrozen(false); }, nullptr, kFreezeGroup),
     }});
 
     auto g = [](char const* n, void (*tick)(Frame&)) { return toggle(n, Need::Move, tick, nullptr, nullptr, kGravityGroup); };
@@ -1042,6 +1043,30 @@ std::vector<Category> build() {
     }});
 
     all.push_back(projectileCategory());
+
+    // Only what changes you, or the rules of a lobby that you host
+    Mod tagged = action("Tag Status", Need::Tagging, [](Frame&) {});
+    tagged.note = [] {
+        switch (game::tagState()) {
+            case game::TagState::NotHost: return "Not host";
+            case game::TagState::NoTagGame: return "No tag game";
+            case game::TagState::Tagged: return "Tagged";
+            default: return "Not tagged";
+        }
+    };
+    all.push_back({"Advantages", {
+        tagged,
+        action("Tag Self", Need::Tagging, [](Frame&) { game::tagMe(true); }),
+        action("Untag Self", Need::Tagging, [](Frame&) { game::tagMe(false); }),
+        toggle("Anti Tag", Need::Tagging, [](Frame&) {
+            // The game tells the whole lobby each time, and may pick you again
+            static Every ready;
+            if (game::tagState() == game::TagState::Tagged && ready(1)) game::tagMe(false);
+        }),
+        toggle("No Tag Freeze", Need::Freeze, [](Frame&) { game::setFrozen(false); }, nullptr, nullptr, kFreezeGroup),
+        toggle("Infection to Tag", Need::Tagging, [](Frame&) { game::setInfectionFrom(99); }, [] { game::setInfectionFrom({}); }, nullptr, kTagGroup),
+        toggle("Tag to Infection", Need::Tagging, [](Frame&) { game::setInfectionFrom(1); }, [] { game::setInfectionFrom({}); }, nullptr, kTagGroup),
+    }});
     all.push_back({"Effects", {
         effect<Effects::LeftTrail>(), effect<Effects::RightTrail>(),
         flag<&rainbowTrails>("Rainbow Trails"),

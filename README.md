@@ -1,12 +1,12 @@
 # HyperViper Menu
 
-A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 17 categories, 431 mods
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 19 categories, 447 mods
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings. The magnifying glass opens
 a search with a keyboard, and the menu floats in front of you.
 
 By default, mods run only outside a lobby or in private/modded lobbies. Public and unknown lobbies
-lock mods until the lobby state is safe. Mods change only your own player and what you see; none of
+lock mods until the lobby state is safe. Mods change only your own player, what you see and the rules of a lobby you host; none of
 them target other players. Modding can still get your account banned.
 
 The lobby restriction has an explicit CMake override:
@@ -60,6 +60,7 @@ can't update launchers you already gave out.
 - **Bot** moves your own second account in the Steam version of the game. See Your own bot below.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
 - **Projectiles** drops, launches or places the game's own throwables. Everyone in the lobby sees them.
+- **Advantages** has tag mods for yourself, and tag or infection rules for a lobby that you host.
 - **Sound** plays the game's own sounds. Only you hear them.
 - **Microphone** stays muted when you want it to.
 - **Return** goes back to the categories. **Disconnect** leaves the lobby.

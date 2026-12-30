@@ -93,6 +93,9 @@ struct Shot { std::string id; Vec3 at, vel; };
 std::vector<Shot> thrown, lobbyThrows;
 std::string holds;
 bool deaf = false;
+game::TagState tag = game::TagState::Free;
+int tagChanges = 0;
+std::optional<int> infectionFrom;
 int sent = 0;           // messages to the game's server
 bool stuck = false;     // it doesn't take the note away
 void (*posed)() = nullptr;
@@ -124,6 +127,12 @@ std::string lobbySees() { return sim::holds; }
 void holdProjectile(std::string const& id) { sim::holds = id; }
 bool throwForEveryone(Vec3 at, Vec3 vel) { if (sim::deaf) return false; sim::lobbyThrows.push_back({sim::holds, at, vel}); return true; }
 void tidyProjectiles() {}
+TagState tagState() { return sim::tag; }
+bool tagMe(bool on) {
+    if (sim::tag != (on ? TagState::Free : TagState::Tagged)) return false;
+    return sim::tag = on ? TagState::Tagged : TagState::Free, sim::tagChanges++, sim::changes++, true;
+}
+void setInfectionFrom(std::optional<int> players) { sim::infectionFrom = players; sim::changes++; }
 char const* othersMissing() { return sim::missing.contains(Need::Others) ? "PostTick" : nullptr; }
 std::string othersDetails() { return othersMissing() ? "Player has get_Other" : ""; }
 int othersAround() { return static_cast<int>(sim::players.size()); }
@@ -449,7 +458,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 440 + kExtra);  // README.md says how many
+    CHECK(total == 447 + kExtra);  // README.md says how many
 }
 
 static void enableAll() {
@@ -2865,6 +2874,51 @@ static bool says(Vec3 at, std::string const& text) {
     for (auto* o : live) if (o->isText && o->visible && o->text == text && length(o->pose.pos - (at + Vec3{0, 1.4f, 0})) < 1.5f) return true;
     return false;
 }
+static void testAdvantages() {
+    clean();
+    using T = game::TagState;
+    auto& status = modNamed("Tag Status");
+    sim::tag = T::Free, sim::tagChanges = 0;
+    CHECK(status.label() == "Tag Status: Not tagged");
+    click("Tag Self"), click("Tag Self");
+    CHECK(sim::tag == T::Tagged && sim::tagChanges == 1 && status.label() == "Tag Status: Tagged");
+    click("Untag Self");
+    CHECK(sim::tag == T::Free && sim::tagChanges == 2);
+    // Not for a lobby that someone else hosts
+    sim::tag = T::NotHost;
+    click("Tag Self"), click("Untag Self"), click("Anti Tag"), frames(200);
+    CHECK(sim::tag == T::NotHost && sim::tagChanges == 2 && status.label() == "Tag Status: Not host");
+    // Once a second at most, also if the game tags you again every time
+    sim::tag = T::Tagged, frames(2);
+    CHECK(sim::tag == T::Free);
+    sim::tagChanges = 0;
+    for (int i = 0; i < 72 * 5; i++) sim::tag = T::Tagged, frames(1);
+    CHECK(sim::tagChanges >= 4 && sim::tagChanges <= 5);
+    click("Anti Tag");
+    sim::tag = T::Tagged, frames(200);
+    CHECK(sim::tag == T::Tagged);
+    sim::tag = T::Free;
+
+    click("Infection to Tag"), frames(1);
+    CHECK(sim::infectionFrom == 99);
+    click("Tag to Infection"), frames(1);
+    CHECK(sim::infectionFrom == 1 && !modNamed("Infection to Tag").enabled);
+    // A public lobby gets the game's own rules back
+    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"}, frames(200);
+    CHECK(!sim::infectionFrom);
+    sim::lobby = {true, true, "x"}, frames(200);
+    CHECK(sim::infectionFrom == 1);
+    click("Tag to Infection");
+    CHECK(!sim::infectionFrom);
+
+    click("No Tag Freeze"), sim::frozen = true, frames(1);
+    CHECK(!sim::frozen);
+    click("Freeze Movement"), frames(1);
+    CHECK(sim::frozen && !modNamed("No Tag Freeze").enabled);
+    click("Freeze Movement");
+    clean();
+}
+
 static void testProjectiles() {
     CHECK(projectileName("SnowballProjectile(Clone)") == "Snowball" && projectileName("LMSnowball_Projectile Variant") == "LM Snowball" && projectileName("waterBalloon2") == "Water Balloon2" && projectileName("Projectile") == "Projectile");
     clean();
@@ -3216,6 +3270,7 @@ int main() {
     testMenuSettings();
     testLegs();
     testProjectiles();
+    testAdvantages();
     testOthers();
     testBot();
 #ifdef HV_STEAM

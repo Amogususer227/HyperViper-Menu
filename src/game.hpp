@@ -28,7 +28,7 @@ enum class Need {
     None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
     Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic, Panel,
     Models, Body, Voice, Hide, Snow, Leaves, SkyColor, Ambience, Cosmetics,
-    MapZones, Wind, Nickname, Gravity, Clock, Ping, Others, Projectiles
+    MapZones, Wind, Nickname, Gravity, Clock, Ping, Others, Projectiles, Tagging
 };
 bool has(Need n);
 
@@ -52,6 +52,13 @@ void setTune(Tune t, float value);
 void slipThisFrame();       // both hands slide on everything until the next frame
 void setCollisions(bool on);  // false = you pass through everything
 void setFrozen(bool on);
+
+// Tag and infection. Only the lobby's host decides who is tagged, so these do nothing for anyone else.
+enum class TagState { NotHost, NoTagGame, Tagged, Free };
+TagState tagState();
+bool tagMe(bool on);
+// How many players it takes for infection instead of tag. Nothing puts the game's own number back.
+void setInfectionFrom(std::optional<int> players);
 void setArmLength(float multiplier);
 // The tracked hand that the game's movement reads. The headset sets it again every frame.
 std::optional<Vec3> controller(bool left);
