@@ -100,6 +100,21 @@ Il2CppClass* findClass(char const* image, char const* ns, char const* name) {
     return nullptr;
 }
 
+Il2CppClass* findClassAnywhere(char const* image, char const* ns, char const* name) {
+    if (auto* c = findClass(image, ns, name)) return c;
+    for (auto* i : images()) if (auto* c = api.class_from_name(i, ns, name)) return c;
+    return nullptr;
+}
+MethodInfo const* findAnyMethod(Il2CppClass* c, char const* name, unsigned params) {
+    for (auto* k = c; k; k = api.class_get_parent(k)) {
+        void* iter = nullptr;
+        while (auto* m = api.class_get_methods(k, &iter)) {
+            auto* s = std::string_view(api.method_get_name(m)) == name ? api.method_signature(m) : nullptr;
+            if (s && api.signature_get_param_count(s) == params && !(api.method_is_generic && api.method_is_generic(m))) return m;
+        }
+    }
+    return nullptr;
+}
 MethodInfo const* findMethod(Il2CppClass* c, char const* name, std::initializer_list<std::string_view> params) {
     if (!c) return nullptr;
     for (auto* k = c; k; k = api.class_get_parent(k)) {

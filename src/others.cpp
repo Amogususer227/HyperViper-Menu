@@ -420,7 +420,7 @@ void leaveOthers(double now, bool inRoom) {
 
 std::string othersStatus() {
     if (!together) return "";
-    if (!game::has(game::Need::Others)) return "HyperViper users: can't check in this game version";
+    if (auto* gone = game::othersMissing()) return std::string("HyperViper users: can't find ") + gone;
     std::string s = "HyperViper users: " + std::to_string(others.size()) + " of " + std::to_string(game::othersAround());
     if (unreadable) s += ", " + std::to_string(unreadable) + " on another build";
     if (hideFromOthers) s += ", you're hidden";

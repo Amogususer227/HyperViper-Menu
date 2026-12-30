@@ -597,8 +597,13 @@ Visuals yourVisuals() {
     if (workout.on) v.shape = workout.shown;
     return v;
 }
-void showVisuals(int who, Visuals const& v, Body const& b, Vec3 eye, float dt, double now) {
+void showVisuals(int who, Visuals const& all, Body const& b, Vec3 eye, float dt, double now) {
     now_ = now;
+    Visuals v = all;
+    auto without = [&v](game::Need n, unsigned kinds) { if (!game::has(n)) v.on &= ~kinds; };  // this version of the game may not have it all
+    without(game::Need::Body, 1u << Visuals::Weight | 1u << Visuals::Workout | 1u << Visuals::Watch);
+    without(game::Need::Hide, 1u << Visuals::NoLimbs);
+    without(game::Need::Voice, 1u << Visuals::Voice);
     auto& g = guests[who];
     auto const& colors = theme(v.theme);
     auto before = std::exchange(g.v, v);

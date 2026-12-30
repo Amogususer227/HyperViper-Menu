@@ -230,6 +230,7 @@ struct Body { Pose head, left, right; };  // someone's head and controllers
 std::optional<Body> body(int who);
 struct Note { int who; std::string text; };
 std::vector<Note> notes();  // from the other players whose monkeys are around
+char const* othersMissing();  // what Need::Others can't find, or nullptr
 int othersAround();         // how many of those there are, as of the last notes()
 
 }  // namespace game

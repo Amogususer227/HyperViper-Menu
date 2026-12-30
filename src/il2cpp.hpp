@@ -27,7 +27,10 @@ void detachThread(void* thread);
 
 // Lookups log what is missing and return null.
 Il2CppClass* findClass(char const* image, char const* ns, char const* name);
+Il2CppClass* findClassAnywhere(char const* image, char const* ns, char const* name);  // starts in that one
 // `params` are full type names, e.g. {"UnityEngine.Vector3"}. They pick the right overload.
+// With this many parameters of any kind, for when their names differ between versions of the game
+MethodInfo const* findAnyMethod(Il2CppClass* c, char const* name, unsigned params);
 MethodInfo const* findMethod(Il2CppClass* c, char const* name,
                              std::initializer_list<std::string_view> params = {});
 FieldInfo* findField(Il2CppClass* c, char const* name);

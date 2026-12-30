@@ -70,6 +70,8 @@ F rigColor, cosmeticsField, rigCamera, rigBodyRenderer, voiceField, ambienceSour
 C bendClass, voiceClass, ambienceClass;
 bool monkeyHidden = false;
 // For other menu users
+M rigPerson, netRef, photonActor;
+C punPlayer;
 M photonMe, photonRoom, roomPlayer, playerNotes, playerSetNotes, tableCtor, tableGet, tableSet;
 C tableClass;
 constexpr auto kNote = "HyperViper";
@@ -408,17 +410,26 @@ bool init() {
     auto* photon = findClass("PhotonUnityNetworking", "Photon.Pun", "PhotonNetwork");
     photonName = findMethod(photon, "get_NickName");
     photonPing = findMethod(photon, "GetPing");
-    auto* someone = findClass("PhotonRealtime", "Photon.Realtime", "Player");
-    tableClass = findClass("Photon3Unity3D", "ExitGames.Client.Photon", "Hashtable");
+    // Sharing with other menu users. Each step has a second way, because versions of the game differ.
+    using il2cpp::findClassAnywhere, il2cpp::findAnyMethod;
+    if (!photon) photon = findClassAnywhere("PhotonUnityNetworking", "Photon.Pun", "PhotonNetwork");
+    auto* someone = findClassAnywhere("PhotonRealtime", "Photon.Realtime", "Player");
+    if (!rigCreator && !(rigPerson = findMethod(rigClass, "get_Creator"))) rigPerson = findMethod(rigClass, "get_OwningNetPlayer");
+    punPlayer = findClassAnywhere(kGame, "", "PunNetPlayer");
+    netRef = findMethod(punPlayer, "get_PlayerRef");
+    photonActor = findMethod(someone, "get_ActorNumber");
+    tableClass = findClassAnywhere("Photon3Unity3D", "ExitGames.Client.Photon", "Hashtable");
     constexpr auto TABLE = "ExitGames.Client.Photon.Hashtable";
     photonMe = findMethod(photon, "get_LocalPlayer");
     photonRoom = findMethod(photon, "get_CurrentRoom");
-    roomPlayer = findMethod(findClass("PhotonRealtime", "Photon.Realtime", "Room"), "GetPlayer", {INT, BOOL});
+    roomPlayer = findMethod(findClassAnywhere("PhotonRealtime", "Photon.Realtime", "Room"), "GetPlayer", {INT, BOOL});
     playerNotes = findMethod(someone, "get_CustomProperties");
     playerSetNotes = findMethod(someone, "SetCustomProperties", {TABLE, TABLE, "Photon.Realtime.WebFlags"});
+    if (!playerSetNotes) playerSetNotes = findAnyMethod(someone, "SetCustomProperties", 3);
     tableCtor = findMethod(tableClass, ".ctor");
     tableGet = findMethod(tableClass, "get_Item", {"System.Object"});
     tableSet = findMethod(tableClass, "set_Item", {"System.Object", "System.Object"});
+    if (!tableSet) tableSet = findAnyMethod(tableClass, "Add", 2);
     physicsGravity = findMethod(physics, "get_gravity");
     timeGetScale = findMethod(time, "get_timeScale");
     windClass = findClass(kGame, "", "ForceVolume");
@@ -435,6 +446,22 @@ bool init() {
 
 MethodInfo const* updateMethod() { return playerUpdate; }
 
+static bool posesKnown() { return localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget; }
+char const* othersMissing() {
+    if (!localRig) return "VRRig";
+    if (!posesKnown()) return "rigTarget";
+    if (!has(Need::Rig) && !findAll1 && !findAll2 && !findAll3) return "PostTick";
+    if (!rigCreator && !rigPerson) return "creator";
+    if (!playerActor && !(netRef && photonActor)) return "ActorNumber";
+    if (!netRef && !(photonRoom && roomPlayer)) return "GetPlayer";
+    if (!photonMe && !netRef) return "LocalPlayer";
+    if (!playerNotes) return "CustomProperties";
+    if (!playerSetNotes) return "SetCustomProperties";
+    if (!tableClass || !tableCtor) return "Hashtable";
+    if (!tableGet) return "get_Item";
+    if (!tableSet) return "set_Item";
+    return nullptr;
+}
 bool has(Need n) {
     auto quality = [](Quality q) { auto i = static_cast<size_t>(q); return qualityGet[i] && qualitySet[i]; };
     switch (n) {
@@ -478,8 +505,7 @@ bool has(Need n) {
         case Need::Gravity: return physicsGravity;
         case Need::Clock: return timeGetScale;
         case Need::Ping: return photonPing;
-        case Need::Others: return has(Need::Rig) && has(Need::Body) && rigCreator && playerActor && photonMe && photonRoom && roomPlayer && playerNotes &&
-                                  playerSetNotes && tableCtor && tableGet && tableSet;
+        case Need::Others: return !othersMissing();
         case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
     }
@@ -620,7 +646,7 @@ void vibrate(bool leftHand, float strength, float seconds) {
 namespace {
 struct RigParts { Il2CppObject *body, *head, *left, *right; };
 std::optional<RigParts> rigTransforms(Il2CppObject* r) {
-    if (!r || !has(Need::Rig)) return std::nullopt;
+    if (!r || !posesKnown()) return std::nullopt;
     auto target = [r](size_t i) { return field<Il2CppObject*>(field<Il2CppObject*>(r, rigParts[i]), mapTarget); };
     RigParts p{call(componentGetTransform, r), target(0), target(1), target(2)};
     if (!isAlive(p.body) || !isAlive(p.head) || !isAlive(p.left) || !isAlive(p.right)) return std::nullopt;
@@ -636,9 +662,16 @@ void place(RigParts const& p, RigPose const& r) {
 }
 // The bot's monkey, for showPlayer
 struct { int actor = -1; std::optional<RigPose> pose; Il2CppObject* rig = nullptr; int seen = 0, frame = 0; } shown;
+Il2CppObject* personOf(Il2CppObject* rig) { return rigCreator ? field<Il2CppObject*>(rig, rigCreator) : call(rigPerson, rig); }
+Il2CppObject* photonOf(Il2CppObject* rig) {  // the same player, as the network system knows them
+    auto* person = netRef ? personOf(rig) : nullptr;
+    return person && il2cpp::classOf(person) == punPlayer ? call(netRef, person) : nullptr;
+}
 int actorOf(Il2CppObject* rig) {
-    auto* person = rigCreator && playerActor ? field<Il2CppObject*>(rig, rigCreator) : nullptr;
-    return person ? il2cpp::unbox<int>(invoke(playerActor, person, nullptr, true)).value_or(-1) : -1;
+    auto* person = personOf(rig);
+    if (person && playerActor) return il2cpp::unbox<int>(invoke(playerActor, person, nullptr, true)).value_or(-1);
+    auto* known = photonOf(rig);
+    return known ? get<int>(photonActor, known).value_or(-1) : -1;
 }
 void placeShown() {
     if (!shown.pose || !shown.rig || shown.frame - shown.seen > 2 || !isAlive(shown.rig)) return;
@@ -1405,6 +1438,11 @@ int ping() { return get<int>(photonPing, nullptr).value_or(0); }
 
 // ---- Other menu users ----
 namespace {
+Il2CppObject* myself() {
+    auto* me = call(photonMe, nullptr);
+    auto* r = me ? nullptr : singleton(localRig);
+    return r ? photonOf(r) : me;
+}
 std::string noteOf(Il2CppObject* person) {
     auto* table = person ? call(playerNotes, person) : nullptr;
     auto* key = il2cpp::newString(kNote);
@@ -1416,7 +1454,7 @@ std::string noteOf(Il2CppObject* person) {
 }  // namespace
 void shareNote(std::string const& note) {
     if (!has(Need::Others)) return;
-    auto* me = call(photonMe, nullptr);
+    auto* me = myself();
     il2cpp::Ref table(il2cpp::newObject(tableClass)), key(il2cpp::newString(kNote)), value(note.empty() ? nullptr : il2cpp::newString(note));
     Il2CppObject* none = nullptr;
     if (!me || !table.get()) return;
@@ -1424,7 +1462,7 @@ void shareNote(std::string const& note) {
     call(tableSet, table.get(), key.get(), note.empty() ? none : value.get());
     call(playerSetNotes, me, table.get(), none, none);
 }
-std::string sharedNote() { return has(Need::Others) ? noteOf(call(photonMe, nullptr)) : ""; }
+std::string sharedNote() { return has(Need::Others) ? noteOf(myself()) : ""; }
 std::optional<Body> body(int who) {
     auto* r = rigOf(who);
     auto p = rigTransforms(r);
@@ -1445,7 +1483,15 @@ std::vector<Note> notes() {
     std::vector<Note> all;
     around_ = 0;
     std::erase_if(seen, [](Seen const& s) { return shown.frame - s.frame > 300 || !isAlive(s.rig); });
-    auto* room = has(Need::Others) ? call(photonRoom, nullptr) : nullptr;
+    if (!has(Need::Others)) return all;
+    if (!has(Need::Rig)) {  // nobody says when they have their turn, so look for them
+        static int looked = 0;
+        if (looked++ % 4 == 0) {
+            Items rigs(findAll(rigClass));
+            for (size_t i = 0; i < rigs.size(); i++) if (auto* r = rigs[i]; r && !isMine(r)) see(r);
+        }
+    }
+    auto* room = call(photonRoom, nullptr);
     for (auto& s : seen) {
         if (!around(s)) continue;
         int who = actorOf(s.rig);
@@ -1453,8 +1499,9 @@ std::vector<Note> notes() {
         s.who = who;
         if (who <= 0) continue;
         around_++;
-        if (!room) continue;
-        if (auto text = noteOf(call(roomPlayer, room, who, false)); !text.empty()) all.push_back({who, text});
+        auto* player = photonOf(s.rig);
+        if (!player && room) player = call(roomPlayer, room, who, false);
+        if (auto text = noteOf(player); !text.empty()) all.push_back({who, text});
     }
     return all;
 }

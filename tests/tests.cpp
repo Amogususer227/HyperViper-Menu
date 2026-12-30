@@ -112,6 +112,7 @@ std::vector<Note> notes() {
     return all;
 }
 Color monkeyColor(int who) { if (who != kMe) return {0.1f, 0.9f, 0.2f, 1}; return {0.75f, 0.42f, 0.25f, 1}; }
+char const* othersMissing() { return sim::missing.contains(Need::Others) ? "PostTick" : nullptr; }
 int othersAround() { return static_cast<int>(sim::players.size()); }
 std::string nickname() { return "MONKE"; }
 float worldGravity() { return -9.81f; }
@@ -2899,6 +2900,19 @@ static void testOthers() {
     // With nothing on, only that you use the menu, and only once
     std::string const idle = sim::note;
     CHECK(readNote(idle, v2, m2) && v2.on == 0 && m2.where == MenuNote::Closed && sim::sent == sent);
+
+    // Without something this can't do without, it says what. Without the rest, the menu is still shared.
+    sim::missing.insert(game::Need::Others);
+    frames(2);
+    CHECK(othersStatus() == "HyperViper users: can't find PostTick");
+    sim::missing.erase(game::Need::Others);
+    sim::missing = {game::Need::Body, game::Need::Models, game::Need::Rig, game::Need::Hide, game::Need::Voice, game::Need::Panel};
+    someone(9, {0, 0, 3}).note = "1;7f,0,2,0,0,0,0,0,72;1,1,0,0,0,0,0,0,0,1,-1,0;" + writeNote({}, m).substr(writeNote({}, m).rfind(';') + 1);
+    seconds(1);
+    CHECK(othersStatus() == "HyperViper users: 1 of 1" && near({0, 0, 3}) > 20 && !sim::players[9].bodyHidden);
+    CHECK(!modelOn(game::Bone::Torso, 100) && !modelOn(game::Bone::LeftHand, 100));
+    sim::missing.clear(), sim::players.clear();
+    seconds(0.5);
 
     // The count of menu users
     CHECK(othersStatus() == "HyperViper users: 0 of 0");
