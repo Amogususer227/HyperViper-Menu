@@ -32,6 +32,7 @@ constexpr int kMostValue = 35;  // one letter or digit
 constexpr double kPause = 0.25; // at most four notes a second, and none while nothing changes
 constexpr float kReadable = 15;
 constexpr size_t kMostMenus = 6;
+constexpr float kThrowsSeen = 40;
 
 struct Known { std::string text; Mod const* mod = nullptr; };
 Known const* known(unsigned code) {
@@ -308,6 +309,7 @@ std::string yourNote(Frame const& f, MenuNote const& m) {
     bit(Visuals::kNames, 0);
     bit(Effects::kNames, Visuals::kCount);
     if (v.has(Visuals::Watch)) v.fps = std::clamp(fps, 1, 999);  // nobody sees it otherwise
+    v.firing = yourFiring(f.time);
     if (v.on) bit(std::array{"Rainbow Trails"}, 31);  // it only changes the trails
     return writeNote(v, m);
 }
@@ -320,8 +322,12 @@ std::string writeNote(Visuals const& v, MenuNote const& m) {
     Vec3 bell = hovers ? v.bell : Vec3{};
     std::snprintf(text, sizeof text, "1;%x,%d,%d,%d,%d,%d,%d,%d,%d", v.on, v.theme, v.reps, v.held, steps(bell.x), steps(bell.y), steps(bell.z),
                   static_cast<int>(std::lround(std::clamp(v.shape, -1.0f, 1.0f) * 50)), v.fps);
-    std::string all = text;
-    if (m.where == MenuNote::Closed) return all;
+    std::string all = text, firing;
+    if (v.firing.kinds) {
+        std::snprintf(text, sizeof text, "!%d,%d,%x", v.firing.kinds, v.firing.left, v.firing.what);
+        firing = text;
+    }
+    if (m.where == MenuNote::Closed) return all + firing;
     int flags = m.rightHand | m.flip << 1 | m.rainbow << 2 | m.outline << 3 | m.reading << 4 | m.searching << 5;
     Vec3 at = m.where == MenuNote::Hand ? Vec3{} : m.at;
     auto degrees = [&](float a) { return m.where == MenuNote::Hand ? 0 : static_cast<int>(std::lround(std::remainder(a, 2 * kPi) * 36 / kPi)) * 5; };
@@ -335,12 +341,20 @@ std::string writeNote(Visuals const& v, MenuNote const& m) {
     };
     add(m.title), add(m.did);
     for (auto& r : m.rows) add(r);
-    return all;
+    return all + firing;
 }
 
 bool readNote(std::string_view text, Visuals& v, MenuNote& m) {
     v = {}, m = {};
     if (text.size() > 400) return false;
+    if (auto at = text.find('!'); at != text.npos) {
+        Reader r{text.substr(at + 1)};
+        v.firing.kinds = r.number(1, 7), v.firing.left = r.next(0, 1);
+        r.skip(',');
+        v.firing.what = static_cast<unsigned>(r.ok ? r.number(0, 0, 16) : 0);
+        if (!r.ok || !r.left.empty() || v.firing.what > 0xffffff) return false;
+        text = text.substr(0, at);
+    }
     Reader r{text};
     r.number(1, 1), r.skip(';');
     if (!r.ok) return false;
@@ -405,6 +419,7 @@ void othersFrame(Frame const& f, MenuNote (*yours)(Frame const&)) {
         auto body = game::body(who);
         if (!body) continue;
         showVisuals(who, o.visuals, *body, f.head.pos, f.dt, f.time);
+        if (length(body->head.pos - f.head.pos) < kThrowsSeen) showFiring(who, o.visuals.firing, *body, f.time);
         bool show = o.menu.where != MenuNote::Closed && length(body->head.pos - f.head.pos) < kReadable && menus < kMostMenus;
         if (show) menus++, o.view.draw(o.menu, o.visuals.theme, *body, f.dt, f.time);
         else if (o.view.open()) o.view.close();

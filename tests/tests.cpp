@@ -2888,7 +2888,7 @@ static void testProjectiles() {
         CHECK(sim::thrown.empty());
         sim::in = in;
         seconds(4);
-        CHECK(sim::thrown.size() >= 12 && sim::thrown.size() <= 13);
+        CHECK(sim::thrown.size() >= 55 && sim::thrown.size() <= 61);
         for (auto& s : sim::thrown) CHECK(s.id == "SnowballProjectile");
         sim::in = {};
         size_t n = sim::thrown.size();
@@ -2898,13 +2898,13 @@ static void testProjectiles() {
         return sim::thrown[1];
     };
     auto drop = during("Spam Projectile [A]", {.a = true});
-    CHECK(length(drop.vel) < 0.01f && drop.at.y < sim::right.pos.y && length(drop.at - sim::right.pos) < 0.3f);
+    CHECK(length(drop.vel - Vec3{0, -6, 0}) < 0.01f && drop.at.y < sim::right.pos.y && length(drop.at - sim::right.pos) < 0.3f);
     auto shot = during("Projectile Launcher [RG]", {.rightGrab = true});
-    CHECK(length(shot.vel - pointing(sim::right) * 20) < 0.01f && length(shot.at - sim::right.pos) < 0.3f);
+    CHECK(length(shot.vel - pointing(sim::right) * 60) < 0.01f && length(shot.at - sim::right.pos) < 0.3f);
     sim::right.rot = {};  // points at the floor
     size_t before = live.size();
     auto spawned = during("Projectile Gun [RG + RT]", {.rightGrab = true, .rightTrigger = 1});
-    CHECK(length(spawned.vel) < 0.01f && live.size() == before);
+    CHECK(length(spawned.vel) > 5 && live.size() == before);
 
     // None loaded, a pick that isn't loaded, and a random one
     click("Random Projectile"), click("Projectile Launcher [RG]");
@@ -2921,6 +2921,44 @@ static void testProjectiles() {
     sim::throwables = all;
     seconds(3);
     CHECK(!sim::thrown.empty() && sim::thrown.back().id == "SnowballProjectile");
+    // Other menu users see them: their menu makes the same ones from your hand
+    click("Projectile Launcher [RG]");
+    sim::in = {}, sim::players.clear();
+    seconds(3);
+    std::string const quiet = sim::note;
+    click("Projectile Gun [RG + RT]"), click("Projectile Launcher [RG]");
+    sim::in = {.rightGrab = true, .rightTrigger = 1};
+    seconds(1);
+    std::string const firing = sim::note;
+    int sent = sim::sent;
+    seconds(5);
+    CHECK(sim::sent == sent && firing == quiet + "!6,0," + firing.substr(firing.rfind(',') + 1));  // one note, however many are thrown
+    click("Projectile Gun [RG + RT]"), click("Projectile Launcher [RG]");
+    sim::in = {};
+    seconds(1);
+    CHECK(sim::note == quiet);
+    auto& p = someone(7, {0, 0, 5});
+    p.body.right.rot = euler(-90, 0, 0);
+    p.note = quiet + "!2,0," + firing.substr(firing.rfind(',') + 1);
+    seconds(0.5), sim::thrown.clear(), seconds(2);
+    CHECK(sim::thrown.size() >= 26 && sim::thrown.size() <= 31);
+    for (auto& s : sim::thrown) CHECK(s.id == "SnowballProjectile" && length(s.at - p.body.right.pos) < 0.3f && length(s.vel - pointing(p.body.right) * 60) < 0.01f);
+    p.note = quiet + "!1,0,123456";  // one that you don't have
+    seconds(0.5), sim::thrown.clear(), seconds(1);
+    CHECK(!sim::thrown.empty() && sim::thrown[0].vel.y < 0);
+    for (int i = 10; i < 18; i++) someone(i, {float(i - 14), 0, 5}).note = p.note;
+    seconds(0.5), sim::thrown.clear(), seconds(1);
+    CHECK(sim::thrown.size() <= 46);  // no more than three of them at once
+    for (auto& [who, other] : sim::players) other.note = quiet;
+    seconds(0.5), sim::thrown.clear(), seconds(1);
+    CHECK(sim::thrown.empty());
+    Visuals v;
+    MenuNote m;
+    CHECK(readNote(firing, v, m) && v.firing.kinds == 6 && writeNote(v, m) == firing);
+    for (auto* bad : {"!", "!8,0,0", "!0,0,0", "!1,2,0", "!1,0,", "!1,0,1000000", "!1,0,1!", "!1,0,1,1", "!1,0"}) CHECK(!readNote(quiet + bad, v, m));
+    sim::players.clear();
+    click("Projectile Launcher [RG]");
+    sim::in = {.rightGrab = true};
     // Not in a public lobby
     sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
     frames(3), sim::thrown.clear(), seconds(2);

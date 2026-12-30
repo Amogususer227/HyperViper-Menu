@@ -225,7 +225,7 @@ bool whenPosed(void (*posed)());
 // The throwables that the game has loaded, each once
 struct Projectile { std::string id, name; };
 std::vector<Projectile> projectiles();
-// Nobody is its owner. So only you see it, and it can't count as a hit on anyone.
+// Nobody is its owner. So it isn't sent to the lobby, and it can't count as a hit on anyone.
 void launchProjectile(std::string const& id, Vec3 at, Vec3 vel);
 void tidyProjectiles();  // every frame, in any lobby
 

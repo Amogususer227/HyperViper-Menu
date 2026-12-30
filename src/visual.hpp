@@ -3,6 +3,7 @@
 #pragma once
 #include <array>
 
+#include "projectiles.hpp"
 #include "effects.hpp"
 #include "mods.hpp"
 
@@ -20,6 +21,7 @@ struct Visuals {
     Vec3 bell;                // where it hovers when it isn't in a hand
     float shape = 0;          // Workout Monkey: from -1, round, to 1, strong
     int fps = 72;
+    Firing firing;            // projectiles
     bool has(int k) const { return on >> k & 1; }
 };
 Visuals yourVisuals();

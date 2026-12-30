@@ -73,7 +73,7 @@ bool monkeyHidden = false;
 // Projectiles
 C shotClass, catchClass;
 F poolsInstance, shotKnock;
-M goGetTag, poolThere, poolTake, shotLaunch;
+M goGetTag, poolThere, poolTake, poolPut, shotLaunch;
 M rigPerson, netRef, photonActor;
 C punPlayer;
 M photonMe, photonRoom, roomPlayer, playerNotes, playerSetNotes, tableCtor, tableGet, tableSet;
@@ -436,6 +436,7 @@ bool init() {
     if (auto* pools = findClass(kGame, "", "ObjectPools")) {
         poolsInstance = findField(pools, "instance");
         poolThere = findMethod(pools, "DoesPoolExist", {"UnityEngine.GameObject"});
+        poolPut = findMethod(pools, "Destroy", {"UnityEngine.GameObject"});
         poolTake = findMethod(pools, "Instantiate", {"UnityEngine.GameObject", V3, Q, BOOL});
     }
     shotKnock = findField(shotClass, "aoeKnockbackConfig");
@@ -534,7 +535,7 @@ bool has(Need n) {
         case Need::Gravity: return physicsGravity;
         case Need::Clock: return timeGetScale;
         case Need::Ping: return photonPing;
-        case Need::Projectiles: return shotClass && shotKnock && poolsInstance && poolThere && poolTake && goGetTag && objName && shotLaunch && componentGetObject && goGetActive &&
+        case Need::Projectiles: return shotClass && shotKnock && poolsInstance && poolThere && poolTake && poolPut && goGetTag && objName && shotLaunch && componentGetObject && goGetActive &&
                                        behaviourSetEnabled && (findAll1 || findAll2 || findAll3);
         case Need::Others: return !othersMissing();
         case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
@@ -1474,6 +1475,7 @@ std::vector<Kind> kinds;
 // A projectile that can be caught would tell the lobby about it, so that is off while it is the menu's
 struct Shot { il2cpp::Ref object, catcher; };
 std::vector<Shot> shots;
+constexpr size_t kMostShots = 120;
 std::string textOf(M m, Il2CppObject* o) { auto* s = call(m, o); return s ? il2cpp::toString(s) : ""; }
 }  // namespace
 std::vector<Projectile> projectiles() {
@@ -1496,8 +1498,14 @@ std::vector<Projectile> projectiles() {
 void launchProjectile(std::string const& id, Vec3 at, Vec3 vel) {
     auto* pools = has(Need::Projectiles) ? singleton(poolsInstance) : nullptr;
     auto kind = std::find_if(kinds.begin(), kinds.end(), [&id](auto& k) { return k.id == id; });
-    if (!pools || kind == kinds.end() || !isAlive(kind->one.get()) || shots.size() >= 60) return;
+    if (!pools || kind == kinds.end() || !isAlive(kind->one.get())) return;
     if (!get<bool>(poolThere, pools, kind->one.get()).value_or(false)) return;
+    if (shots.size() >= kMostShots) {  // the oldest makes room
+        auto& old = shots.front();
+        if (isAlive(old.object.get()) && active(old.object.get())) call(poolPut, pools, old.object.get());
+        if (isAlive(old.catcher.get())) call(behaviourSetEnabled, old.catcher.get(), true);
+        shots.erase(shots.begin());
+    }
     il2cpp::Ref go(call(poolTake, pools, kind->one.get(), at, Quat{}, true));
     if (!isAlive(go.get())) return;
     auto script = [&go](C type) {

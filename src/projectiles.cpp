@@ -2,9 +2,13 @@
 #include "projectiles.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdlib>
+#include <map>
+#include <vector>
 
+#include "others.hpp"
 #include "props.hpp"
 
 using game::Need, game::Object;
@@ -30,8 +34,9 @@ std::string projectileName(std::string name) {
 
 namespace {
 
-constexpr double kPause = 1 / 3.0;  // three a second
-constexpr float kSpeed = 20;
+constexpr double kPause = 1 / 15.0;  // fifteen a second
+constexpr float kSpeed = 60, kDrop = 6;
+constexpr size_t kMostThrowers = 3;
 constexpr float kOut = 0.25f;       // so it doesn't start inside your hand or a wall
 
 std::vector<game::Projectile> all;
@@ -72,12 +77,39 @@ template <int By> void step(Frame& f) {
     picked = all[static_cast<size_t>(at < 0 ? 0 : ((at + By) % n + n) % n)].id;
 }
 
-void fire(Frame& f, Vec3 at, Vec3 vel) {
-    look(f.time, false);
-    if (all.empty()) return;
-    int i = anyone ? std::rand() % static_cast<int>(all.size()) : std::max(0, place());
-    game::launchProjectile(all[static_cast<size_t>(i)].id, at, vel);
+game::Projectile const* choose(unsigned what) {
+    if (all.empty()) return nullptr;
+    if (!what) return &all[static_cast<size_t>(std::rand()) % all.size()];
+    auto at = std::find_if(all.begin(), all.end(), [what](auto& p) { return codeOf(p.id) == what; });
+    return at == all.end() ? &all[0] : &*at;  // that one isn't loaded for you
 }
+void fire(int kind, Pose const& hand, Vec3 vel, unsigned what, double now) {
+    look(now, false);
+    auto* p = choose(what);
+    if (!p) return;
+    Vec3 way = pointing(hand);
+    if (kind == Firing::Drop) return game::launchProjectile(p->id, hand.pos - Vec3{0, kOut, 0}, vel - Vec3{0, kDrop, 0});
+    if (kind == Firing::Launch) return game::launchProjectile(p->id, hand.pos + way * kOut, vel + way * kSpeed);
+    // Shot at the place from close by, so they don't pile up in the air
+    Vec3 normal{0, 1, 0};
+    if (auto hit = game::raycast(hand.pos, way, 200, &normal)) game::launchProjectile(p->id, *hit + normal * kOut, normal * -kDrop);
+}
+
+Firing yours;
+double yoursAt = -100;
+void yourFire(Frame& f, int kind, props::Every& ready, Pose const& hand, Vec3 vel) {
+    if (f.time != yoursAt) yours = {};
+    yoursAt = f.time;
+    yours.kinds |= kind;
+    int at = std::max(0, place());
+    yours.what = anyone || all.empty() ? 0 : codeOf(all[static_cast<size_t>(at)].id);
+    if (kind == Firing::Gun) yours.left = menuSettings.gunLeft;
+    props::clock_ = f.time;
+    if (ready(kPause)) fire(kind, hand, vel, yours.what, f.time);
+}
+
+struct Thrower { std::array<props::Every, 3> ready; double seen = 0; };
+std::map<int, Thrower> throwers;
 
 Object aimDot;
 Mod mod(char const* name, void (*tick)(Frame&), void (*off)() = nullptr) { return {name, Mod::Toggle, Need::Projectiles, tick, nullptr, off, 0, nullptr, {}, false}; }
@@ -87,6 +119,19 @@ Mod button(char const* name, void (*run)(Frame&)) { return {name, Mod::Action, N
 
 std::string const& pickedProjectile() { return picked; }
 void pickProjectile(std::string const& id) { picked = id; }
+
+Firing yourFiring(double now) { return now >= yoursAt && now - yoursAt < 0.05 ? yours : Firing{}; }
+void showFiring(int who, Firing const& how, game::Body const& body, double now) {
+    if (!how.kinds || !game::has(Need::Projectiles)) return;
+    std::erase_if(throwers, [now](auto& t) { return now < t.second.seen || now - t.second.seen > 0.5; });
+    if (!throwers.contains(who) && throwers.size() >= kMostThrowers) return;
+    auto& t = throwers[who];
+    t.seen = props::clock_ = now;
+    for (size_t i = 0; i < t.ready.size(); i++) {
+        int kind = 1 << i;
+        if (how.kinds & kind && t.ready[i](kPause)) fire(kind, kind == Firing::Gun && how.left ? body.left : body.right, {}, how.what, now);
+    }
+}
 
 Category projectileCategory() {
     Mod current = button("Projectile", step<1>);
@@ -98,25 +143,20 @@ Category projectileCategory() {
         {"Random Projectile", Mod::Toggle, Need::Projectiles, nullptr, [] { anyone = true; }, [] { anyone = false; }, 0, nullptr, {}, false},
         mod("Spam Projectile [A]", [](Frame& f) {
             static props::Every ready;
-            props::clock_ = f.time;
-            if (f.in.a && ready(kPause)) fire(f, f.right.pos - Vec3{0, kOut, 0}, f.vel);
+            if (f.in.a) yourFire(f, Firing::Drop, ready, f.right, f.vel);
         }),
         mod("Projectile Launcher [RG]", [](Frame& f) {
             static props::Every ready;
-            props::clock_ = f.time;
-            Vec3 way = pointing(f.right);
-            if (f.in.rightGrab && ready(kPause)) fire(f, f.right.pos + way * kOut, f.vel + way * kSpeed);
+            if (f.in.rightGrab) yourFire(f, Firing::Launch, ready, f.right, f.vel);
         }),
         mod("Projectile Gun [RG + RT]", [](Frame& f) {
             static props::Every ready;
-            props::clock_ = f.time;
             auto hand = gunHand(f);
-            Vec3 normal{0, 1, 0}, way = pointing(hand.hand);
-            auto hit = hand.grip ? game::raycast(hand.hand.pos, way, 200, &normal) : std::nullopt;
+            auto hit = hand.grip ? game::raycast(hand.hand.pos, pointing(hand.hand), 200) : std::nullopt;
             if (!hit) return aimDot.destroy();
             if (!aimDot.alive()) { aimDot.destroy(); aimDot = props::ball(0.12f, props::kColors[4]); }
             aimDot.setPose({*hit, props::kNoTurn});
-            if (hand.trigger && ready(kPause)) fire(f, *hit + normal * kOut, {});
+            if (hand.trigger) yourFire(f, Firing::Gun, ready, hand.hand, {});
         }, [] { aimDot.destroy(); }),
     }};
 }
