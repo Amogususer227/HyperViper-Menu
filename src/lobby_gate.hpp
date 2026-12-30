@@ -35,6 +35,15 @@ inline Lobby classifyLobby(LobbyInfo const& i) {
     return i.isPrivate && i.gameMode ? Lobby::Public : Lobby::Unknown;
 }
 
+// The lobby for the mods that tag other players. People only get in by typing this code. It has to be private.
+inline constexpr std::string_view kClubCode = "HYPERVIPER";
+inline bool isClubLobby(LobbyInfo const& i, std::string_view code) {
+    if (!i.inRoom.value_or(false) || !i.isPrivate.value_or(false) || code.size() != kClubCode.size()) return false;
+    for (size_t n = 0; n < code.size(); n++)
+        if ((code[n] >= 'a' && code[n] <= 'z' ? char(code[n] - 32) : code[n]) != kClubCode[n]) return false;
+    return true;
+}
+
 // Transparent opt-in for development builds. It is not enabled by default.
 #ifdef HV_FORCE_ALLOW_ALL_LOBBIES
 inline bool modsAllowed(Lobby) { return true; }

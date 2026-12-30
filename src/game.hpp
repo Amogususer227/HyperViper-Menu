@@ -57,8 +57,18 @@ void setFrozen(bool on);
 enum class TagState { NotHost, NoTagGame, Tagged, Free };
 TagState tagState();
 bool tagMe(bool on);
+std::optional<bool> amTagged();  // also when someone else is the host. Nothing if this is no tag game
 // How many players it takes for infection instead of tag. Nothing puts the game's own number back.
 void setInfectionFrom(std::optional<int> players);
+struct TagPlayer { int who; Vec3 at; bool tagged; Vec3 hand; };
+std::vector<TagPlayer> tagPlayers();   // the others, only in a lobby with kClubCode. Anywhere else there are none
+std::vector<TagPlayer> taggedAround(); // everyone who can tag you, in any lobby
+bool tagOther(int who, bool on);       // as the host of a lobby with kClubCode
+// Tells the host that you tagged someone, as the game does when you touch them. Only in a lobby with kClubCode,
+// while you are tagged and really next to them.
+bool touchTag(int who);
+bool onlyOneIt();             // tag instead of infection
+void stopTagging(bool on);    // nobody can tag anybody
 void setArmLength(float multiplier);
 // The tracked hand that the game's movement reads. The headset sets it again every frame.
 std::optional<Vec3> controller(bool left);

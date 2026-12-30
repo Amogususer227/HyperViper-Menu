@@ -196,7 +196,7 @@ Clicked draw(Pointer const& p, View const& view, float dt) {
     ImGui::SetCursorPos({16, 76});
     ImGui::BeginChild("tabs", {244, kHeight - 92.0f});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2{8, 4});
-    float height = std::min(38.0f, (kHeight - 92.0f) / static_cast<float>(view.tabs.size()) - 4);  // all of them fit
+    float height = std::min(38.0f, std::floor((kHeight - 92.0f) / static_cast<float>(view.tabs.size())) - 4);  // all of them fit
     for (int i = 0; i < static_cast<int>(view.tabs.size()); i++) {
         ImGui::PushID(i);
         if (tab(view.tabs[static_cast<size_t>(i)].c_str(), i == view.tab, height)) result.tab = i;

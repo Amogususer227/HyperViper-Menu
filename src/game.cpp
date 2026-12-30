@@ -73,8 +73,8 @@ bool monkeyHidden = false;
 // Projectiles
 C shotClass, catchClass, throwClass, growingClass;
 F poolsInstance, shotKnock, dockField, rightThrows, throwPrefab, throwIndex;
-M isHost, tagGame, netMe, tagHas, tagInfect, tagIt;
-F tagField, tagItField, tagList, tagWaiting, tagFrom;
+M isHost, sendTag, tagGame, netMe, tagHas, tagInfect, tagIt;
+F tagField, tagItField, tagList, tagWaiting, tagFrom, tagWait;
 Il2CppClass *tagClass, *rankedClass;
 M getHeld, setHeld, trackShot, sendShot, itemOfThrow, itemOfGround, itemAllowed, loadItem;
 F itemsField;
@@ -445,6 +445,7 @@ bool init() {
         poolTake = findMethod(pools, "Instantiate", {"UnityEngine.GameObject", V3, Q, BOOL});
     }
     isHost = findMethod(photon, "get_IsMasterClient");
+    sendTag = findMethod(findClass(kGame, "GorillaGameModes", "GameMode"), "ReportTag", {"NetPlayer"});
     tagGame = findMethod(findClass(kGame, "", "GorillaGameManager"), "get_instance");
     netMe = findMethod(findClass(kGame, "", "NetworkSystem"), "get_LocalPlayer");
     tagClass = findClass(kGame, "", "GorillaTagManager");
@@ -457,6 +458,7 @@ bool init() {
     tagList = findField(tagClass, "currentInfected");
     tagWaiting = findField(tagClass, "waitingToStartNextInfectionGame");
     tagFrom = findField(tagClass, "infectedModeThreshold");
+    tagWait = findField(tagClass, "tagCoolDown");
     throwClass = findClass(kGame, "", "SnowballThrowable");
     growingClass = findClass(kGame, "", "GrowingSnowballThrowable");
     throwPrefab = findField(throwClass, "projectilePrefab");
@@ -536,7 +538,7 @@ bool has(Need n) {
         case Need::Touch: return has(Need::Move) && playerTouching;
         case Need::Jump: return playerInstance && tuneField[0] && tuneField[1];
         case Need::Slide: return playerInstance && tuneField[2] && tuneField[3] && tuneField[4] && playerSlip;
-        case Need::Tagging: return isHost && tagGame && netInstance && netMe && tagHas && tagInfect && tagIt && tagField && tagItField && tagList && tagWaiting && tagFrom;
+        case Need::Tagging: return isHost && sendTag && tagGame && netInstance && netMe && tagHas && tagInfect && tagIt && tagField && tagItField && tagList && tagWaiting && tagFrom && tagWait;
         case Need::Freeze: return playerInstance && frozenField;
         case Need::Arms: return playerInstance;
         case Need::Hands: return playerInstance && playerController;
@@ -691,44 +693,66 @@ static Il2CppObject* netPlayer() {
 static bool hosting() {
     return lobbyInfo().inRoom.value_or(false) && get<bool>(isHost, nullptr).value_or(false);
 }
+std::optional<bool> amTagged() {
+    auto *g = lobbyInfo().inRoom.value_or(false) ? tagRound() : nullptr, *me = g ? netPlayer() : nullptr;
+    return me ? get<bool>(tagHas, g, me) : std::nullopt;
+}
 TagState tagState() {
     if (!hosting()) return TagState::NotHost;
     auto *g = tagRound(), *me = netPlayer();
     if (!g || !me) return TagState::NoTagGame;
     return get<bool>(tagHas, g, me).value_or(false) ? TagState::Tagged : TagState::Free;
 }
-bool tagMe(bool on) {
-    auto now = tagState();
-    if (now != (on ? TagState::Free : TagState::Tagged)) return false;
-    auto *g = tagRound(), *me = netPlayer();
+static bool setTagged(Il2CppObject* g, Il2CppObject* person, bool on) {
+    if (get<bool>(tagHas, g, person).value_or(on) == on) return false;
     bool withStop = true;
     if (field<bool>(g, tagField)) {
         // With nobody it, the game picks someone itself
         if (!on) return il2cpp::writeField(g, tagItField, nullptr), true;
-        void* args[]{me, &withStop};
+        void* args[]{person, &withStop};
         return invoke(tagIt, g, args, true).ok;
     }
     if (field<bool>(g, tagWaiting)) return false;  // between two rounds
     if (on) {
-        void* args[]{me, &withStop};
+        void* args[]{person, &withStop};
         return invoke(tagInfect, g, args, true).ok;
     }
     auto* list = field<Il2CppObject*>(g, tagList);
     static Il2CppClass* listClass = nullptr;
     static M remove = nullptr;
     if (list && il2cpp::classOf(list) != listClass) listClass = il2cpp::classOf(list), remove = il2cpp::findAnyMethod(listClass, "Remove", 1);
-    return list && remove && get<bool>(remove, list, me).value_or(false);
+    return list && remove && get<bool>(remove, list, person).value_or(false);
 }
+bool tagMe(bool on) {
+    auto now = tagState();
+    return (now == TagState::Free || now == TagState::Tagged) && setTagged(tagRound(), netPlayer(), on);
+}
+// Changes one of the round's rules, and puts the game's own back
+template <class T> struct Rule {
+    il2cpp::Ref changed;
+    T normal{};
+    void set(F f, std::optional<T> to) {
+        auto* was = changed.get();
+        if (was && !isAlive(was)) changed.reset(), was = nullptr;
+        auto* g = to && hosting() ? tagRound() : nullptr;
+        if (was && was != g) il2cpp::writeField(was, f, &normal), changed.reset(), was = nullptr;
+        if (!g) return;
+        if (!was) normal = field<T>(g, f), changed = il2cpp::Ref(g);
+        il2cpp::writeField(g, f, &*to);
+    }
+};
 void setInfectionFrom(std::optional<int> players) {
-    static il2cpp::Ref changed;
-    static int normal = 0;
-    auto* was = changed.get();
-    if (was && !isAlive(was)) changed.reset(), was = nullptr;
-    auto* g = players && hosting() ? tagRound() : nullptr;
-    if (was && was != g) il2cpp::writeField(was, tagFrom, &normal), changed.reset(), was = nullptr;
-    if (!g) return;
-    if (!was) normal = field<int>(g, tagFrom), changed = il2cpp::Ref(g);
-    il2cpp::writeField(g, tagFrom, &*players);
+    static Rule<int> rule;
+    rule.set(tagFrom, players);
+}
+static Il2CppObject* clubRound() { return isClubLobby(lobbyInfo(), roomName()) ? tagRound() : nullptr; }
+void stopTagging(bool on) {
+    static Rule<float> rule;
+    rule.set(tagWait, on && hosting() && clubRound() ? std::optional(1e9f) : std::nullopt);
+}
+bool onlyOneIt() {
+    auto* g = tagRound();
+    return g && field<bool>(g, tagField);
 }
 void setArmLength(float multiplier) {
     auto* p = player();
@@ -1799,6 +1823,45 @@ std::optional<Body> body(int who) {
 }
 static int around_ = 0;
 int othersAround() { return around_; }
+static std::vector<TagPlayer> playersIn(Il2CppObject* g) {
+    std::vector<TagPlayer> all;
+    if (!g) return all;
+    for (auto& s : seen) {
+        int who = around(s) ? actorOf(s.rig) : -1;
+        auto* person = who > 0 ? personOf(s.rig) : nullptr;
+        auto parts = person ? rigTransforms(s.rig) : std::nullopt;
+        if (!parts) continue;
+        auto head = poseOf(parts->head), hand = poseOf(parts->right);
+        if (head && hand) all.push_back({who, head->pos, get<bool>(tagHas, g, person).value_or(false), hand->pos});
+    }
+    return all;
+}
+static Il2CppObject* personNow(int who) {
+    for (auto& s : seen) if (who > 0 && around(s) && actorOf(s.rig) == who) return personOf(s.rig);
+    return nullptr;
+}
+std::vector<TagPlayer> tagPlayers() { return playersIn(clubRound()); }
+std::vector<TagPlayer> taggedAround() {
+    auto all = playersIn(lobbyInfo().inRoom.value_or(false) ? tagRound() : nullptr);
+    std::erase_if(all, [](auto& p) { return !p.tagged; });
+    return all;
+}
+bool tagOther(int who, bool on) {
+    auto* g = hosting() ? clubRound() : nullptr;
+    auto* person = g ? personNow(who) : nullptr;
+    return person && setTagged(g, person, on);
+}
+bool touchTag(int who) {
+    if (!has(Need::Tagging) || !amTagged().value_or(false)) return false;
+    auto me = head();
+    for (auto& p : tagPlayers()) {
+        if (p.who != who || p.tagged || !me || length(p.at - me->pos) > 1.5f) continue;
+        auto* person = personNow(who);
+        void* args[]{person};
+        return person && invoke(sendTag, nullptr, args).ok;
+    }
+    return false;
+}
 std::vector<Note> notes() {
     std::vector<Note> all;
     around_ = 0;

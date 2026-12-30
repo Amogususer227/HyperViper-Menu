@@ -96,6 +96,12 @@ bool deaf = false;
 game::TagState tag = game::TagState::Free;
 int tagChanges = 0;
 std::optional<int> infectionFrom;
+std::string room = "MYROOM7";
+std::vector<game::TagPlayer> crowd;
+std::vector<std::pair<int, bool>> tags;
+bool meTagged = false;
+int touches = 0;
+bool oneIt = false, noTagging = false;
 int sent = 0;           // messages to the game's server
 bool stuck = false;     // it doesn't take the note away
 void (*posed)() = nullptr;
@@ -128,10 +134,32 @@ void holdProjectile(std::string const& id) { sim::holds = id; }
 bool throwForEveryone(Vec3 at, Vec3 vel) { if (sim::deaf) return false; sim::lobbyThrows.push_back({sim::holds, at, vel}); return true; }
 void tidyProjectiles() {}
 TagState tagState() { return sim::tag; }
+std::optional<bool> amTagged() {
+    if (sim::tag == TagState::NoTagGame) return {};
+    return sim::tag == TagState::NotHost ? sim::meTagged : sim::tag == TagState::Tagged;
+}
 bool tagMe(bool on) {
     if (sim::tag != (on ? TagState::Free : TagState::Tagged)) return false;
     return sim::tag = on ? TagState::Tagged : TagState::Free, sim::tagChanges++, sim::changes++, true;
 }
+std::vector<TagPlayer> tagPlayers() {
+    bool open = isClubLobby(sim::lobby, sim::room) && sim::tag != TagState::NoTagGame;
+    return open ? sim::crowd : std::vector<TagPlayer>{};
+}
+bool tagOther(int who, bool on) {
+    if (tagPlayers().empty() || sim::tag == TagState::NotHost) return false;
+    for (auto& p : sim::crowd) if (p.who == who && p.tagged != on) return p.tagged = on, sim::tags.push_back({who, on}), sim::changes++, true;
+    return false;
+}
+std::vector<TagPlayer> taggedAround() { auto all = sim::crowd; std::erase_if(all, [](auto& p) { return !p.tagged; }); return all; }
+bool touchTag(int who) {
+    if (!amTagged().value_or(false) || tagPlayers().empty()) return false;
+    for (auto& p : sim::crowd)
+        if (p.who == who && !p.tagged && length(p.at - sim::head.pos) < 1.5f) return sim::touches++, p.tagged = true, sim::tags.push_back({who, true}), true;
+    return false;
+}
+bool onlyOneIt() { return sim::oneIt; }
+void stopTagging(bool on) { sim::noTagging = on && isClubLobby(sim::lobby, sim::room); sim::changes++; }
 void setInfectionFrom(std::optional<int> players) { sim::infectionFrom = players; sim::changes++; }
 char const* othersMissing() { return sim::missing.contains(Need::Others) ? "PostTick" : nullptr; }
 std::string othersDetails() { return othersMissing() ? "Player has get_Other" : ""; }
@@ -149,7 +177,7 @@ std::optional<Pose> bone(Bone b, int who) {
 float monkeySize(int) { return 1; }
 bool has(Need n) { return !sim::missing.contains(n); }
 LobbyInfo lobbyInfo() { return sim::lobby; }
-std::string roomName() { return "MYROOM7"; }
+std::string roomName() { return sim::room; }
 std::optional<Input> input() {
     if (!sim::loaded) return std::nullopt;
     auto in = sim::in;
@@ -458,7 +486,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 447 + kExtra);  // README.md says how many
+    CHECK(total == 462 + kExtra);  // README.md says how many
 }
 
 static void enableAll() {
@@ -2193,7 +2221,7 @@ static void click(float x, float y) {
     sim::in.rightTrigger = 1; frames(8);
     sim::in.rightTrigger = 0; frames(8);
 }
-static void clickTab(int i) { click(140, 76 + std::min(42.0f, 768.0f / static_cast<float>(categories().size() + (menuSettings.hideSearch ? 1 : 2))) * (static_cast<float>(i) + 0.45f)); }
+static void clickTab(int i) { click(140, 76 + std::min(42.0f, std::floor(768.0f / static_cast<float>(categories().size() + (menuSettings.hideSearch ? 1 : 2)))) * (static_cast<float>(i) + 0.45f)); }
 static void clickRow(int i, float top = 102) { click(600, top + 30 + 68 * static_cast<float>(i)); }
 static void clickKey(char id) {
     for (auto k : menu::kKeys) if (k.id == id) click(735 - k.y * 2225, 575 + (2 * menu::kKeyStep - k.z) / menu::kKeyStep * 58);
@@ -2414,7 +2442,7 @@ static void testDesktop() {
     sim::lobby = {false, {}, {}};
     d = {};
     d.flat = 1;
-    auto tab = [](int i) { mouse(140, 76 + std::min(42.0f, 768.0f / static_cast<float>(categories().size() + (menuSettings.hideSearch ? 1 : 2))) * (static_cast<float>(i) + 0.45f)); };
+    auto tab = [](int i) { mouse(140, 76 + std::min(42.0f, std::floor(768.0f / static_cast<float>(categories().size() + (menuSettings.hideSearch ? 1 : 2)))) * (static_cast<float>(i) + 0.45f)); };
     auto row = [](int i) { mouse(600, 102 + 30 + 68 * static_cast<float>(i)); };
     frames(5);
     CHECK(!screenMenu() && live.empty());
@@ -2887,7 +2915,7 @@ static void testAdvantages() {
     // Not for a lobby that someone else hosts
     sim::tag = T::NotHost;
     click("Tag Self"), click("Untag Self"), click("Anti Tag"), frames(200);
-    CHECK(sim::tag == T::NotHost && sim::tagChanges == 2 && status.label() == "Tag Status: Not host");
+    CHECK(sim::tag == T::NotHost && sim::tagChanges == 2 && status.label() == "Tag Status: Free, not host");
     // Once a second at most, also if the game tags you again every time
     sim::tag = T::Tagged, frames(2);
     CHECK(sim::tag == T::Free);
@@ -2916,6 +2944,134 @@ static void testAdvantages() {
     click("Freeze Movement"), frames(1);
     CHECK(sim::frozen && !modNamed("No Tag Freeze").enabled);
     click("Freeze Movement");
+    clean();
+}
+
+static void testClub() {
+    CHECK(isClubLobby({true, true, {}}, "HYPERVIPER") && isClubLobby({true, true, {}}, "hyperviper"));
+    for (auto code : {"", "HYPERVIPE", "HYPERVIPER1", "MYROOM7", "HYPERVIPEX"}) CHECK(!isClubLobby({true, true, {}}, code));
+    CHECK(!isClubLobby({true, false, "x"}, "HYPERVIPER") && !isClubLobby({true, {}, "x"}, "HYPERVIPER") && !isClubLobby({false, true, {}}, "HYPERVIPER") && !isClubLobby({}, "HYPERVIPER"));
+    clean();
+    using T = game::TagState;
+    using Tags = std::vector<std::pair<int, bool>>;
+    auto& status = modNamed("Lobby Status");
+    auto reset = [] {
+        auto at = [](float z) { return sim::head.pos + Vec3{0, 0, z}; };
+        sim::crowd = {{1, at(3), false, {}}, {2, at(6), false, {}}, {3, at(20), false, {}}}, sim::tags.clear();
+    };
+    auto did = [](Tags const& want) { frames(72); bool same = sim::tags == want; sim::tags.clear(); return same; };
+    char const* buttons[]{"Tag All", "Untag All", "Tag Random", "Tag Nearest", "Tag Farthest"};
+    char const* auras[]{"Tag Aura", "Grip Tag Aura [RG]", "Untag Aura [RG]", "Tag Aura All", "No Tagging"};
+    // Anywhere else nothing happens: another code, a lobby that isn't private, and someone else's lobby
+    auto nothing = [&] {
+        reset(), sim::crowd[1].tagged = true;
+        sim::in = {.rightGrab = true};
+        for (auto b : buttons) click(b);
+        for (auto a : auras) click(a);
+        frames(100);
+        CHECK(sim::tags.empty());
+        for (auto a : auras) click(a);
+        sim::in = {};
+    };
+    sim::lobby = {true, true, "x"}, sim::tag = T::Tagged, sim::room = "MYROOM7";
+    CHECK(status.label() == "Lobby Status: Join HYPERVIPER");
+    nothing();
+    CHECK(!sim::noTagging);
+    sim::room = "HYPERVIPER", sim::lobby = {true, false, "forest;MODDED_X;MODDED_Casual;;"};
+    nothing();
+    sim::lobby = {true, true, "x"}, sim::tag = T::NoTagGame;
+    CHECK(status.label() == "Lobby Status: No tag game");
+    nothing();
+
+    sim::tag = T::Free, reset();
+    CHECK(status.label() == "Lobby Status: Ready");
+    click("Tag All");
+    CHECK(did({{1, true}, {2, true}, {3, true}}));
+    click("Untag All");
+    CHECK(did({{1, false}, {2, false}, {3, false}}));
+    click("Tag Nearest");
+    CHECK(did({{1, true}}));
+    click("Tag Farthest");
+    CHECK(did({{3, true}}));
+    click("Tag Random");
+    CHECK(did({{2, true}}));
+    // Only one can be it
+    reset(), sim::oneIt = true, click("Tag All");
+    CHECK(did({{1, true}}));
+    sim::oneIt = false;
+    // They go one after another, and stop when you leave
+    reset(), click("Tag All"), frames(2);
+    CHECK(sim::tags.size() == 1);
+    sim::room = "MYROOM7", frames(72), sim::room = "HYPERVIPER", frames(72);
+    CHECK(sim::tags.size() == 1);
+
+    // Auras: 4 meters, and only while you are tagged
+    for (int i = 0; i < 3 && modNamed("Tag Aura Range").label() != "Tag Aura Range: Normal"; i++) click("Tag Aura Range");
+    CHECK(modNamed("Tag Aura Range").label() == "Tag Aura Range: Normal");
+    reset(), click("Tag Aura"), frames(72);
+    CHECK(sim::tags.empty());
+    sim::tag = T::Tagged;
+    CHECK(did({{1, true}}));
+    click("Tag Aura"), reset(), click("Tag Aura All"), frames(72);
+    CHECK(sim::tags.empty());
+    sim::crowd[0].tagged = true;
+    CHECK(did({{2, true}}));
+    click("Tag Aura All"), click("Untag Aura [RG]"), frames(72);
+    CHECK(sim::tags.empty());
+    sim::in = {.rightGrab = true};
+    CHECK(did({{1, false}}));
+    click("Untag Aura [RG]"), sim::in = {};
+    click("No Tagging"), frames(1);
+    CHECK(sim::noTagging);
+    click("No Tagging");
+    CHECK(!sim::noTagging);
+
+    // Guns: whoever your hand points at, once for every pull
+    auto hand = sim::right;
+    auto wall = sim::wallAt;
+    sim::right = {{0, 2, 0}, {}}, sim::wallAt = 30;
+    Vec3 way = pointing(sim::right);
+    auto aim = [&](char const* gun) {
+        click(gun);
+        sim::in = {.rightGrab = true}, frames(5), sim::in.rightTrigger = 1, frames(72);
+        sim::in = {}, frames(2), click(gun);
+    };
+    reset(), sim::crowd[1].at = sim::right.pos + way * 10 + Vec3{0.3f, 0, 0}, sim::crowd[0].at = sim::right.pos - way * 3;
+    aim("Tag Gun [RG + RT]");
+    CHECK(did({{2, true}}));
+    aim("Untag Gun [RG + RT]");
+    CHECK(did({{2, false}}));
+    aim("Tag All Except Gun [RG + RT]");
+    CHECK(sim::tags.size() == 2 && !sim::crowd[1].tagged);
+    // Not the host: you go to them, tag them, and come back
+    sim::right = hand, sim::wallAt = wall;
+    auto walk = [&](int n) { for (int i = 0; i < n; i++) { Vec3 at = sim::pos; frames(1); sim::head.pos = sim::head.pos + (sim::pos - at); } };
+    sim::tag = T::NotHost, sim::meTagged = false, reset();
+    Vec3 home = sim::pos;
+    CHECK(status.label() == "Lobby Status: Get tagged first");
+    click("Tag All"), walk(100);
+    CHECK(sim::tags.empty() && length(sim::pos - home) < 0.1f);
+    sim::meTagged = true;
+    CHECK(status.label() == "Lobby Status: Ready, not host");
+    click("Tag All"), walk(10);
+    CHECK(sim::tags.empty() && length(sim::head.pos - sim::crowd[0].at) < 0.6f);
+    walk(250);
+    CHECK((sim::tags == Tags{{1, true}, {2, true}, {3, true}}) && sim::touches == 3 && length(sim::pos - home) < 0.1f);
+    // Untagging needs the host
+    sim::tags.clear(), click("Untag All"), sim::in = {.rightGrab = true}, click("Untag Aura [RG]"), walk(100), click("Untag Aura [RG]"), sim::in = {};
+    CHECK(sim::tags.empty() && sim::crowd[0].tagged && length(sim::pos - home) < 0.1f);
+    // Another code: nobody gets tagged
+    reset(), sim::room = "MYROOM7", click("Tag All"), walk(100);
+    CHECK(sim::tags.empty() && length(sim::pos - home) < 0.1f);
+    // Tag Self goes to a tagged player's hand, for 3 seconds at most
+    sim::meTagged = false, sim::crowd[2].tagged = true, sim::crowd[2].hand = sim::crowd[2].at + Vec3{1, 0, 0};
+    click("Tag Self"), walk(20);
+    CHECK(length(sim::head.pos - sim::crowd[2].hand) < 0.1f);
+    sim::meTagged = true, walk(3);
+    CHECK(length(sim::pos - home) < 0.1f);
+    sim::meTagged = false, click("Tag Self"), walk(250);
+    CHECK(length(sim::pos - home) < 0.1f);
+    sim::crowd.clear(), sim::tags.clear(), sim::room = "MYROOM7", sim::tag = T::Free;
     clean();
 }
 
@@ -3271,6 +3427,7 @@ int main() {
     testLegs();
     testProjectiles();
     testAdvantages();
+    testClub();
     testOthers();
     testBot();
 #ifdef HV_STEAM

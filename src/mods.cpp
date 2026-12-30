@@ -241,11 +241,117 @@ struct Gun {
         return hit;
     }
 };
-enum { kFlyGun, kTeleportGun, kStrikeGun, kPlatGun, kDrawGun, kPortalGun, kGuns };
+enum { kTagGun, kUntagGun, kExceptGun, kFlyGun, kTeleportGun, kStrikeGun, kPlatGun, kDrawGun, kPortalGun, kGuns };
 std::array<Gun, kGuns> guns;
 template <int I> void dropGun() { guns[I].dot.destroy(); }
 // Moves you so that your head ends up at `to`.
 void goHead(Frame& f, Vec3 to) { go(f, f.pos + (to - f.head.pos)); }
+
+bool noclipWanted = false;  // set again every frame by whichever mod wants it
+
+// ---- Tagging others, only in the HYPERVIPER lobby ----
+// The host decides who is tagged, so for them it happens at once. Anyone else has to be tagged, goes to the
+// player, tags them like a touch does, and comes back.
+std::vector<std::pair<int, bool>> tagQueue;
+int auraRange = 1;
+float auraSize() { return std::array{2.0f, 4.0f, 8.0f}[static_cast<size_t>(auraRange)]; }
+bool tagHost() { return game::tagState() != game::TagState::NotHost; }
+struct { bool away = false, self = false; int who = -1, touches = 0; double since = 0; Vec3 home; } visit;
+void stopTags() { tagQueue.clear(); visit = {}; }
+void tickTags(Frame& f) {
+    auto stay = [&f](int who, Vec3 at) {
+        auto& v = visit;
+        if (!v.away) v.away = true, v.home = f.pos, v.who = -1;
+        if (v.who != who) v.who = who, v.since = f.time, v.touches = 0;
+        f.pos = f.pos + (at - f.head.pos);
+        f.vel = {};
+        noclipWanted = true;
+        return f.time - v.since;
+    };
+    if (visit.self) {
+        // Into a tagged player's hand, until they tag you
+        auto all = game::taggedAround();
+        auto closest = std::min_element(all.begin(), all.end(), [&](auto& a, auto& b) {
+            auto away = [&](auto& p) { return p.who == visit.who ? -1.0f : length(p.at - f.head.pos); };
+            return away(a) < away(b);
+        });
+        if (game::amTagged().value_or(true) || closest == all.end() || stay(closest->who, closest->hand) > 3) visit.self = false;
+        else return;
+    }
+    if (!tagQueue.empty() && tagHost()) {
+        static Every ready;
+        if (ready(0.1)) {
+            auto [who, on] = tagQueue.front();
+            tagQueue.erase(tagQueue.begin());
+            if (game::tagPlayers().empty()) tagQueue.clear();
+            else game::tagOther(who, on);
+        }
+    } else if (!tagQueue.empty()) {
+        auto [who, on] = tagQueue.front();
+        auto all = game::tagPlayers();
+        auto p = std::find_if(all.begin(), all.end(), [who](auto& o) { return o.who == who; });
+        if (!on || !game::amTagged().value_or(false) || all.empty()) tagQueue.clear();
+        else if (p == all.end() || p->tagged) tagQueue.erase(tagQueue.begin());
+        else {
+            // Half a meter from them, on the side you came from
+            Vec3 back = (visit.away ? visit.home : f.pos) - p->at;
+            back.y = 0;
+            back = length(back) > 0.01f ? normalized(back) : Vec3{0, 0, 1};
+            double there = stay(who, p->at + back * 0.5f);
+            // The host has to see you there first. One more try, then the next player.
+            if (there > 0.4 + 0.5 * visit.touches && visit.touches < 2) visit.touches++, game::touchTag(who);
+            if (there > 1.5) tagQueue.erase(tagQueue.begin());
+            return;
+        }
+        if (!tagQueue.empty()) return;
+    }
+    if (visit.away) go(f, visit.home), visit = {};
+}
+void tagSelf() {
+    if (tagHost()) game::tagMe(true);
+    else if (!game::amTagged().value_or(true)) visit.self = true, visit.who = -1;
+}
+void queueTags(std::vector<game::TagPlayer> const& who, bool on) {
+    tagQueue.clear();
+    if (!on && !tagHost()) return;
+    bool one = on && game::onlyOneIt();
+    for (auto& p : who) {
+        if (p.tagged == on) continue;
+        tagQueue.push_back({p.who, on});
+        if (one) break;
+    }
+}
+// Nearest to you first
+std::vector<game::TagPlayer> tagTargets(Frame& f, bool tagged) {
+    auto all = game::tagPlayers();
+    std::erase_if(all, [&](auto& p) { return p.tagged != tagged; });
+    std::sort(all.begin(), all.end(), [&](auto& a, auto& b) { return length(a.at - f.head.pos) < length(b.at - f.head.pos); });
+    return all;
+}
+void tagNear(Frame& f, bool on) {
+    static Every again;
+    if (!tagQueue.empty() || visit.away) return;
+    auto all = tagTargets(f, !on);
+    std::erase_if(all, [&](auto& p) { return length(p.at - f.head.pos) > auraSize(); });
+    if (!all.empty() && (tagHost() || again(2))) queueTags(all, on);
+}
+void tagAura(Frame& f) { if (game::amTagged().value_or(false)) tagNear(f, true); }
+template <int I> std::optional<game::TagPlayer> aimedPlayer(Frame& f) {
+    if (!guns[I].aim(f) || !guns[I].clicked) return {};
+    Vec3 from = guns[I].hand.pos, way = pointing(guns[I].hand);
+    std::optional<game::TagPlayer> best;
+    float nearest = 0.6f;
+    for (auto& p : game::tagPlayers()) {
+        float along = dot(p.at - from, way), off = length(p.at - (from + way * along));
+        if (along > 0 && off < nearest) nearest = off, best = p;
+    }
+    return best;
+}
+char const* clubNote() {
+    if (!isClubLobby(game::lobbyInfo(), game::roomName())) return "Join HYPERVIPER";
+    if (!game::amTagged()) return "No tag game";
+    return tagHost() ? "Ready" : *game::amTagged() ? "Ready, not host" : "Get tagged first";
+}
 
 struct Pearl { bool holding = false, flying = false; Vec3 at, vel, hand; double thrown = 0; Object ball; } pearl;
 void enderPearl(Frame& f) {
@@ -310,7 +416,6 @@ void dropPortals() {
     for (auto& p : portals) { p.set = false; for (auto& o : p.ring) o.destroy(); }
 }
 
-bool noclipWanted = false;  // set again every frame by whichever mod wants it
 Vec3 wall;                  // points into the last wall you touched
 void wallWalk(Frame& f) {
     bool holding = false;
@@ -1046,17 +1151,14 @@ std::vector<Category> build() {
 
     // Only what changes you, or the rules of a lobby that you host
     Mod tagged = action("Tag Status", Need::Tagging, [](Frame&) {});
-    tagged.note = [] {
-        switch (game::tagState()) {
-            case game::TagState::NotHost: return "Not host";
-            case game::TagState::NoTagGame: return "No tag game";
-            case game::TagState::Tagged: return "Tagged";
-            default: return "Not tagged";
-        }
+    tagged.note = []() -> char const* {
+        auto on = game::amTagged();
+        if (!on) return "No tag game";
+        return tagHost() ? *on ? "Tagged" : "Not tagged" : *on ? "Tagged, not host" : "Free, not host";
     };
     all.push_back({"Advantages", {
         tagged,
-        action("Tag Self", Need::Tagging, [](Frame&) { game::tagMe(true); }),
+        action("Tag Self", Need::Tagging, [](Frame&) { tagSelf(); }),
         action("Untag Self", Need::Tagging, [](Frame&) { game::tagMe(false); }),
         toggle("Anti Tag", Need::Tagging, [](Frame&) {
             // The game tells the whole lobby each time, and may pick you again
@@ -1066,6 +1168,39 @@ std::vector<Category> build() {
         toggle("No Tag Freeze", Need::Freeze, [](Frame&) { game::setFrozen(false); }, nullptr, nullptr, kFreezeGroup),
         toggle("Infection to Tag", Need::Tagging, [](Frame&) { game::setInfectionFrom(99); }, [] { game::setInfectionFrom({}); }, nullptr, kTagGroup),
         toggle("Tag to Infection", Need::Tagging, [](Frame&) { game::setInfectionFrom(1); }, [] { game::setInfectionFrom({}); }, nullptr, kTagGroup),
+    }});
+
+    Mod club = action("Lobby Status", Need::Tagging, [](Frame&) {});
+    club.note = clubNote;
+    all.push_back({"HYPERVIPER Lobby", {
+        club,
+        toggle("Tag Gun [RG + RT]", Need::Tagging, [](Frame& f) { if (auto p = aimedPlayer<kTagGun>(f)) queueTags({*p}, true); }, dropGun<kTagGun>),
+        toggle("Untag Gun [RG + RT]", Need::Tagging, [](Frame& f) { if (auto p = aimedPlayer<kUntagGun>(f)) queueTags({*p}, false); }, dropGun<kUntagGun>),
+        toggle("Tag All Except Gun [RG + RT]", Need::Tagging, [](Frame& f) {
+            auto p = aimedPlayer<kExceptGun>(f);
+            if (!p) return;
+            auto all = tagTargets(f, false);
+            std::erase_if(all, [&](auto& o) { return o.who == p->who; });
+            queueTags(all, true);
+        }, dropGun<kExceptGun>),
+        action("Tag All", Need::Tagging, [](Frame& f) { queueTags(tagTargets(f, false), true); }),
+        action("Untag All", Need::Tagging, [](Frame& f) { queueTags(tagTargets(f, true), false); }),
+        action("Tag Random", Need::Tagging, [](Frame& f) {
+            if (auto all = tagTargets(f, false); !all.empty()) queueTags({all[static_cast<size_t>(std::rand()) % all.size()]}, true);
+        }),
+        action("Tag Nearest", Need::Tagging, [](Frame& f) { if (auto all = tagTargets(f, false); !all.empty()) queueTags({all.front()}, true); }),
+        action("Tag Farthest", Need::Tagging, [](Frame& f) { if (auto all = tagTargets(f, false); !all.empty()) queueTags({all.back()}, true); }),
+        toggle("Tag Aura", Need::Tagging, tagAura),
+        toggle("Grip Tag Aura [RG]", Need::Tagging, [](Frame& f) { if (f.in.rightGrab) tagAura(f); }),
+        toggle("Untag Aura [RG]", Need::Tagging, [](Frame& f) { if (f.in.rightGrab) tagNear(f, false); }),
+        toggle("Tag Aura All", Need::Tagging, [](Frame& f) {
+            if (!tagQueue.empty() || !tagHost()) return;
+            auto free = tagTargets(f, false), tagged = tagTargets(f, true);
+            std::erase_if(free, [&](auto& p) { return std::none_of(tagged.begin(), tagged.end(), [&](auto& t) { return length(t.at - p.at) <= auraSize(); }); });
+            if (!free.empty()) queueTags(free, true);
+        }),
+        choice("Tag Aura Range", &auraRange, {"Short", "Normal", "Far"}),
+        toggle("No Tagging", Need::Tagging, [](Frame&) { game::stopTagging(true); }, [] { game::stopTagging(false); }),
     }});
     all.push_back({"Effects", {
         effect<Effects::LeftTrail>(), effect<Effects::RightTrail>(),
@@ -1371,6 +1506,7 @@ void press(Mod& m, Frame& f) {
 void pauseMods() {
     endGuard();
     bot::pause();
+    stopTags();
     for (auto& c : categories())
         if (!c.alwaysAllowed)
             for (auto& m : c.mods) setRunning(m, false);
@@ -1452,6 +1588,7 @@ void tickMods(Frame& f) {
     for (auto& c : categories())
         for (auto& m : c.mods)
             if (m.running && m.tick) m.tick(f);
+    tickTags(f);
     bot::tick(f);
     game::setCollisions(!noclipWanted);
     for (auto* p : {&ice, &leftovers, &shots}) p->expire();
