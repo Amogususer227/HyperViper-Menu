@@ -107,6 +107,19 @@ static class Tests
         Check((m.Body.At - from.Body.At - 2 * n).Length() < 1e-3f && Vector3.Dot(Vector3.Transform(Vector3.UnitZ, m.Body.Turn), n) < -.999f, "mirror faces you");
         Check(Math.Abs(m.Left.At.Y - from.Right.At.Y) < 1e-4f && Math.Abs(m.Right.At.Y - from.Left.At.Y) < 1e-4f, "mirror swaps hands");
 
+        // A bent and twisted body is copied, but the bot doesn't swing around you with every twist
+        foreach (var mode in new[] { BotMode.Copy, BotMode.Mirror })
+        {
+            b = New(); var bent = You(new Vector3(1, 1, 1)); m = b.Think(new Control { Mode = mode, You = bent }, Dt).Value; var spot = m.Body.At;
+            bent.Body.Turn = Quaternion.CreateFromYawPitchRoll(.6f, .4f, .2f);
+            for (int i = 0; i < 60; i++) m = b.Think(new Control { Mode = mode, You = bent }, Dt).Value;
+            Check((m.Body.At - spot).Length() < 1e-3f, mode + " swings around you: " + (m.Body.At - spot).Length()); Sane(m, "bent " + mode);
+            var up = Vector3.Transform(Vector3.UnitY, bent.Body.Turn); if (mode == BotMode.Mirror) up.Z = -up.Z;
+            Check((Vector3.Transform(Vector3.UnitY, m.Body.Turn) - up).Length() < 1e-3f, mode + " doesn't bend");
+            bent.Body.Turn = BotBrain.Yaw(1.6f); for (int i = 0; i < 120; i++) m = b.Think(new Control { Mode = mode, You = bent }, Dt).Value;
+            Check((m.Body.At - spot).Length() > 1, mode + " doesn't come along when you turn around");
+        }
+
         b = New(); float jumpy = 0; Monkey last = default;
         for (int i = 0; i < 60 * 17; i++) { m = b.Think(Ask(BotMode.Dance, far), Dt).Value; Sane(m, "dance"); if (i > 1) jumpy = Math.Max(jumpy, (m.Left.At - last.Left.At).Length()); last = m; }
         Check(jumpy < .1f, "dance jerks: " + jumpy);

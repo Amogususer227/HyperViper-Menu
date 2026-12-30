@@ -81,6 +81,7 @@ void setRig(RigPose const& r);
 void showPlayer(int actor, std::optional<RigPose> pose);
 void rigTeleported();  // the next few updates are shown as a jump
 Torso torso();         // Held with the current values, or Straight without body tracking
+Quat torsoTurn();      // how your tracked torso is turned compared to your monkey, or not at all
 void trackTorso();     // reads body tracking again
 void setTorso(Torso const& t);
 // Calls the first two around the game's own posing of your monkey, every frame. `bend` runs before the game

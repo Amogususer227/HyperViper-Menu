@@ -56,7 +56,7 @@ void carry(Frame& f, float height, float speed) {
     f.vel.x += (way.x * speed - f.vel.x) * t, f.vel.z += (way.z * speed - f.vel.z) * t;
 }
 void ride(Frame& f) { carry(f, 1.04f, 4); }
-void walkAsHuman(Frame& f) { carry(f, Legs::height(length(Vec3{f.vel.x, 0, f.vel.z})) + eyes, 3); }
+void walkAsHuman(Frame& f) { carry(f, legs.height(length(Vec3{f.vel.x, 0, f.vel.z})) + eyes, 3); }
 
 constexpr int kModes = 1000;  // its own group, so one move at a time
 template <Mode M> Mod move(char const* name, Need need = Need::None, void (*tick)(Frame&) = nullptr) {
@@ -97,7 +97,7 @@ void posed(float dt) {
     auto you = mode == Mode::Human && ready() ? game::rig() : std::nullopt;
     if (!you) return letGo();
     eyes += (std::fmin(0.35f, std::fmax(0.0f, lastHead.y - you->body.pos.y)) - eyes) * 0.05f;
-    human = legs.update(you->body, dt, [](Vec3 from, float deepest) -> std::optional<float> {
+    human = legs.update(you->body, game::torsoTurn(), dt, [](Vec3 from, float deepest) -> std::optional<float> {
         auto hit = game::raycast(from, {0, -1, 0}, deepest);
         return hit ? std::optional(hit->y) : std::nullopt;
     });
@@ -116,7 +116,7 @@ void tick(Frame& f) {
     if (f.in.a && !menuOpen) c.buttons |= botlink::kJump;
     if (f.time < comeUntil && inRoom) c.buttons |= botlink::kCome, c.room = game::roomName();
     c.body = {f.head.pos, yaw(yawOf(f.head.rot))}, c.left = f.left, c.right = f.right;
-    if (auto rig = game::has(Need::Rig) ? game::rig() : std::nullopt) c.body = rig->body, c.left = rig->left, c.right = rig->right;
+    if (auto rig = game::has(Need::Rig) ? game::rig() : std::nullopt) c.body = {rig->body.pos, rig->body.rot * game::torsoTurn()}, c.left = rig->left, c.right = rig->right;
     c.head = {f.head.pos, f.head.rot};
     if (human) {  // sent a little ahead, because it takes a moment to get there
         auto p = legs.ahead(*human, std::fmin(0.15f, link->delay() + 0.015f));

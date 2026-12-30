@@ -42,7 +42,7 @@ namespace HyperViper
             {
                 if (c.Mode == BotMode.Record) { run.Clear(); gap = 0; }
                 if (c.Mode == BotMode.Race) runTime = 0;
-                mode = c.Mode; step = dance = 0;
+                mode = c.Mode; step = dance = 0; front = null;
             }
             var you = c.You; float look = YawOf(you.Head.Turn);
             var push = Vector3.Transform(new Vector3(c.Stick.X, 0, c.Stick.Y), Yaw(look));
@@ -66,8 +66,8 @@ namespace HyperViper
                     if (far < 1.8f && far > 0.1f) TurnTo((float)Math.Atan2(to.X, to.Z), dt);
                     return Standing(dt);
                 }
-                case BotMode.Copy: return Beside(you, Vector3.Transform(Vector3.UnitX, Yaw(YawOf(you.Body.Turn))) * 1.3f);
-                case BotMode.Mirror: return Reflect(you);
+                case BotMode.Copy: return Beside(you, Vector3.Transform(Vector3.UnitX, Yaw(Front(you, dt))) * 1.3f);
+                case BotMode.Mirror: return Reflect(you, Front(you, dt));
                 case BotMode.Dance: Walk(Vector3.Zero, false, false, dt); return Dancing(dt);
                 case BotMode.Record:
                     gap += dt;
@@ -86,14 +86,24 @@ namespace HyperViper
         Monkey Place(Monkey m) { at = m.Body.At; yaw = YawOf(m.Body.Turn); speed = Vector3.Zero; return m; }
         static Pose Between(Pose a, Pose b, float t) => new Pose(Vector3.Lerp(a.At, b.At, t), Quaternion.Slerp(a.Turn, b.Turn, t));
         static Monkey Between(Monkey a, Monkey b, float t) => new Monkey { Body = Between(a.Body, b.Body, t), Head = Between(a.Head, b.Head, t), Left = Between(a.Left, b.Left, t), Right = Between(a.Right, b.Right, t), RealHands = true };
+        // The way you stand. Bending and twisting your body doesn't change it, only really turning around does.
+        float? front; bool turning;
+        float Front(Monkey you, float dt)
+        {
+            float to = YawOf(you.Body.Turn), off = Near(to - (front ?? to));
+            if (!front.HasValue) { front = to; turning = false; }
+            if (Math.Abs(off) > 0.9f) turning = true;
+            if (turning) { front = Near(front.Value + off * Math.Min(1, 6 * dt)); turning = Math.Abs(off) > 0.03f; }
+            return front.Value;
+        }
         Monkey Beside(Monkey m, Vector3 by)
         {
             m.Body.At += by; m.Head.At += by; m.Left.At += by; m.Right.At += by; return Place(m);
         }
         // You in a mirror 1 metre ahead. Left becomes right.
-        Monkey Reflect(Monkey you)
+        Monkey Reflect(Monkey you, float way)
         {
-            var n = Vector3.Transform(Vector3.UnitZ, Yaw(YawOf(you.Body.Turn))); var on = you.Body.At + n;
+            var n = Vector3.Transform(Vector3.UnitZ, Yaw(way)); var on = you.Body.At + n;
             Pose Flip(Pose p)
             {
                 // Forward and up are mirrored, left and right then follow, so it stays a normal monkey

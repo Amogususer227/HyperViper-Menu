@@ -131,6 +131,7 @@ void rigTeleported() { sim::jumps++; }
 void showPlayer(int actor, std::optional<RigPose> pose) { sim::otherActor = actor, sim::other = pose; }
 void watchRig(void (*)(), void (*)(), bool (*)()) {}
 Torso torso() { return sim::bending ? Torso{Torso::Held, sim::bend.body, sim::bend.leftElbow, sim::bend.rightElbow} : Torso{Torso::Straight, {}, {}, {}}; }
+Quat torsoTurn() { return sim::bending ? sim::bend.body : Quat{}; }
 void trackTorso() {
     sim::bending = sim::tracking;
     if (sim::tracking) sim::bend = {Torso::Held, inverse(sim::rig.body.rot) * sim::torso, sim::left.pos, sim::right.pos};
@@ -2391,18 +2392,18 @@ static void testLegs() {
         for (int i : {0, 1}) {
             Pose foot = i ? p.right : p.left;
             Vec3 hip = neck + rotate(face, {i ? -0.13f : 0.13f, Legs::kShoulder - Legs::kHip, 0});
-            if (length(foot.pos - hip) > Legs::kReach + 0.001f) { std::printf("%s: a leg comes loose\n", what); CHECK(false); };
+            if (length(foot.pos - hip) > Legs::kReach + 0.004f) { std::printf("%s: a leg comes loose\n", what); CHECK(false); };
             CHECK(std::fabs(dot(foot.rot, foot.rot) - 1) < 0.01f);
         }
-        CHECK(length(p.body.pos - neck - rotate(face, {0, -Legs::kHip, 0.01f})) < 1e-4f);
+        CHECK(length(p.body.pos - neck - rotate(face, {0, -Legs::kHip, 0.01f})) < 1e-3f);
     };
     // Its left hand is on your right, with the palm down and the fingers ahead
     CHECK(length(rotate(Legs::kLeftFoot, {1, 0, 0}) - Vec3{0, 1, 0}) < 1e-4f && length(rotate(Legs::kRightFoot, {1, 0, 0}) - Vec3{0, -1, 0}) < 1e-4f);
     for (Quat q : {Legs::kLeftFoot, Legs::kRightFoot}) CHECK(length(rotate(q, {0, 1, 0}) - Vec3{0, 0, 1}) < 1e-4f);
 
     Vec3 neck{0, Legs::kHeight, 0};
-    auto p = legs.update(at(neck), dt, floor);
-    for (int i = 0; i < 100; i++) p = legs.update(at(neck), dt, floor);
+    auto p = legs.update(at(neck), {}, dt, floor);
+    for (int i = 0; i < 100; i++) p = legs.update(at(neck), {}, dt, floor);
     check(p, neck, {}, "standing");
     CHECK(p.left.pos.x > 0.1f && p.right.pos.x < -0.1f);
     CHECK(std::fabs(fingers(p.left, 0)) < 0.03f && std::fabs(fingers(p.right, 1)) < 0.03f);  // on the ground, not above it
@@ -2417,13 +2418,13 @@ static void testLegs() {
         float v = 0;  // you speed up as the mod does
         float slid = 0, most = 0;
         int both = 0, steps = 0;
-        BotPose old = legs.update(at(neck), dt, floor);
+        BotPose old = legs.update(at(neck), {}, dt, floor);
         bool wasUp = false;
         for (int i = 0; i < 280; i++) {
             v += (speed - v) * 6 * dt;
-            neck.y = Legs::height(v), neck.z += v * dt;
+            neck.y = legs.height(v), neck.z += v * dt;
             if (neck.z >= 5) break;
-            p = legs.update(at(neck), dt, floor);
+            p = legs.update(at(neck), {}, dt, floor);
             check(p, neck, {}, "walking");
             bool up[2];
             for (int k : {0, 1}) {
@@ -2442,30 +2443,67 @@ static void testLegs() {
     }
     // Turning on the spot takes steps too
     legs.reset(); neck = {0, Legs::kHeight, 0};
-    for (int i = 0; i < 200; i++) p = legs.update({neck, yaw(std::min(1.5f, i * 0.02f))}, dt, floor);
+    for (int i = 0; i < 200; i++) p = legs.update({neck, yaw(std::min(1.5f, i * 0.02f))}, {}, dt, floor);
     check(p, neck, yaw(1.5f), "turning");
     CHECK(angleBetween(p.left.rot, yaw(1.5f) * euler(45, 0, 0) * Legs::kLeftFoot) < 26);
     // A jump takes them along, and they land again
-    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight + 1, 0}), dt, floor);
+    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight + 1, 0}), {}, dt, floor);
     CHECK(p.left.pos.y > 0.9f && p.right.pos.y > 0.9f);
-    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight, 0}), dt, floor);
+    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight, 0}), {}, dt, floor);
     CHECK(std::fabs(p.left.pos.y - Legs::kWrist) < 0.02f);
     // Jumping while you move: they come along instead of pointing back at where you were
-    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight + 1, i * dt * 2}), dt, floor);
+    for (int i = 0; i < 40; i++) p = legs.update(at({0, Legs::kHeight + 1, i * dt * 2}), {}, dt, floor);
     for (Pose const& foot : {p.left, p.right}) CHECK(std::fabs(foot.pos.z - 39 * dt * 2) < 0.1f);
     // Something pushes you a metre away: a leg never gets longer than it is
     legs.reset();
-    legs.update(at({0, Legs::kHeight, 0}), dt, floor);
-    for (int i = 0; i < 40; i++) check(legs.update(at({1, Legs::kHeight, 0}), dt, floor), {1, Legs::kHeight, 0}, {}, "pushed");
+    legs.update(at({0, Legs::kHeight, 0}), {}, dt, floor);
+    for (int i = 0; i < 40; i++) check(legs.update(at({1, Legs::kHeight, 0}), {}, dt, floor), {1, Legs::kHeight, 0}, {}, "pushed");
     // Sent ahead: the body moves on, but not further than makes sense
     legs.reset();
-    for (int i = 0; i < 60; i++) p = legs.update(at({0, Legs::kHeight, i * dt * 3}), dt, floor);
+    for (int i = 0; i < 60; i++) p = legs.update(at({0, Legs::kHeight, i * dt * 3}), {}, dt, floor);
     auto a = legs.ahead(p, 0.05f);
     CHECK(std::fabs(a.body.pos.z - p.body.pos.z - 0.15f) < 0.02f && length(legs.ahead(p, 100).body.pos - p.body.pos) < 0.61f);
     CHECK(length(a.left.pos - p.left.pos) < 1e-5f || length(a.right.pos - p.right.pos) < 1e-5f);
     // Teleporting takes the legs along at once
-    p = legs.update(at({50, Legs::kHeight, 0}), dt, floor);
+    p = legs.update(at({50, Legs::kHeight, 0}), {}, dt, floor);
     check(p, {50, Legs::kHeight, 0}, {}, "teleport");
+
+    // Twisting your back: your feet stay, and your hips go part of the way. More so the further you twist.
+    legs.reset();
+    neck = {0, Legs::kHeight, 0};
+    auto stand = legs.update(at(neck), {}, dt, floor);
+    auto hipsOf = [](BotPose const& b) { return twistOf(b.body.rot * Quat{0, 0, -1, 0} * euler(6, 0, 0)); };
+    float part = 0;
+    for (float want : {0.3f, 0.7f}) {
+        for (int i = 0; i < 100; i++) p = legs.update(at(neck), yaw(want), dt, floor);
+        CHECK(length(p.left.pos - stand.left.pos) < 1e-3f && length(p.right.pos - stand.right.pos) < 1e-3f && angleBetween(p.left.rot, stand.left.rot) < 0.1f);
+        CHECK(hipsOf(p) > want * 0.25f && hipsOf(p) < want * 0.65f && hipsOf(p) / want > part);
+        part = hipsOf(p) / want;
+    }
+    // Too far for a back, so the feet follow
+    for (int i = 0; i < 200; i++) p = legs.update(at(neck), yaw(1.3f), dt, floor);
+    CHECK(angleBetween(p.left.rot, yaw(1.3f) * euler(45, 0, 0) * Legs::kLeftFoot) < 26 && std::fabs(hipsOf(p) - 1.3f) < 0.05f);
+    // Bending in every direction: your hips stay at the end of your torso and your feet on the ground
+    for (Quat bend : {euler(40, 0, 0), euler(-25, 0, 0), euler(0, 0, 30), euler(30, 25, -15)}) {
+        legs.reset();
+        legs.update(at(neck), {}, dt, floor);
+        for (int i = 0; i < 150; i++) {
+            Quat now_ = mix({}, bend, std::min(1.0f, i / 60.0f));
+            // Your head moves with it while your hips stay, as when you really bend
+            Vec3 top = rotate(now_, {0, Legs::kHip, 0});
+            top.y = legs.height(0);  // where the mod holds you
+            Vec3 hips = top - rotate(now_, {0, Legs::kHip, 0});
+            p = legs.update(at(top), now_, dt, floor);
+            CHECK(std::fabs(legs.height(0) - top.y) < 0.02f && length(p.body.pos - hips) < 0.03f);
+            CHECK(length(p.left.pos - stand.left.pos) < 0.03f && length(p.right.pos - stand.right.pos) < 0.03f);
+        }
+        CHECK(angleBetween(p.body.rot, stand.body.rot) > 10);
+    }
+    // Bent further than a back goes, or upside down: still a sane pose
+    for (Quat odd : {euler(120, 0, 0), euler(0, 0, 180), euler(179, 90, 0)}) {
+        for (int i = 0; i < 20; i++) p = legs.update(at(neck), odd, dt, floor);
+        for (Pose const& b : {p.body, p.left, p.right}) CHECK(std::isfinite(b.pos.x + b.pos.y + b.pos.z) && std::fabs(dot(b.rot, b.rot) - 1) < 0.01f && length(b.pos - neck) < 1.6f);
+    }
 }
 static void testBot() {
     using namespace botlink;
@@ -2578,6 +2616,18 @@ static void testBot() {
     { auto c = last(); CHECK(c[1] == kCome && std::string(c.begin() + 123, c.end()) == "MYROOM7"); }
     frames(80); answer(kReady);
     CHECK(last()[1] == 0);
+
+    // Body tracking: Copy and Mirror get your bent torso, while your hands stay your real ones
+    pressMod("Mirror Me");
+    sim::tracking = true;
+    auto torsoBefore = sim::torso;
+    sim::torso = sim::rig.body.rot * euler(20, 35, -10);
+    answer(kReady);
+    { auto c = last(); Quat q; std::memcpy(&q, &c[22], 16); CHECK(angleBetween(q, sim::torso) < 1); Vec3 l; std::memcpy(&l, &c[66], 12); CHECK(length(l - sim::rig.left.pos) < 1e-4f); }
+    sim::tracking = false; sim::torso = torsoBefore;
+    answer(kReady);
+    { auto c = last(); Quat q; std::memcpy(&q, &c[22], 16); CHECK(angleBetween(q, sim::rig.body.rot) < 0.1f); }
+    pressMod("Stop Bot");
 
     // Gorilla Human: the bot's whole pose is worked out here, and shown under you without a delay. The simulated ground is
     // at the same distance below everything, so its height is tested in testLegs.

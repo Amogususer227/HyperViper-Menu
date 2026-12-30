@@ -49,7 +49,7 @@ std::array<F, 3> rigParts;  // head, left, right
 C rigClass;
 M handSound, netRecorder, micGetOn, micSetOn, micRestart, micSetEcho, micGetRate, micSetRate, micGetBits, micSetBits;
 M bendUpdate, bendTrack, trSetLocalRot;
-F bendPlayer, bendCan, bendUsing, bendBody, bendLeft, bendRight, bendShoulders;
+F bendPlayer, bendCan, bendUsing, bendBody, bendStart, bendLeft, bendRight, bendShoulders;
 enum { kNotYet, kHooked, kFailed } rigHook = kNotYet;
 C tmpClass, rigidbodyClass, audioSourceClass;
 // For the ImGui Menu
@@ -332,6 +332,7 @@ bool init() {
     bendCan = findField(bender, "canUseUpdatedIK");
     bendUsing = findField(bender, "usingUpdatedIK");
     bendBody = findField(bender, "targetBodyRot");
+    bendStart = findField(bender, "bodyInitialRot");
     bendLeft = findField(bender, "leftElbowDirection");
     bendRight = findField(bender, "rightElbowDirection");
     bendShoulders = findField(bender, "projectedBodyRotation");
@@ -682,6 +683,14 @@ Torso torso() {
     auto* p = canBend() ? singleton(bendPlayer) : nullptr;
     if (!p || !field<bool>(p, bendUsing)) return {Torso::Straight, {}, {}, {}};
     return {Torso::Held, field<Quat>(p, bendBody), field<Vec3>(p, bendLeft), field<Vec3>(p, bendRight)};
+}
+Quat torsoTurn() {
+    auto t = torso();
+    if (t.kind != Torso::Held || !bendStart) return {};
+    // The game stores the torso's turn compared to the skeleton, which lies on its back inside your monkey
+    Quat skeleton = euler(-90, 0, 0), straight = field<Quat>(singleton(bendPlayer), bendStart), turn = skeleton * t.body * inverse(skeleton * straight);
+    float n = dot(turn, turn);
+    return std::fabs(n - 1) < 0.1f ? mix(turn, turn, 0) : Quat{};  // mix evens out rounding
 }
 void trackTorso() {
     if (auto* p = singleton(bendPlayer)) call(bendTrack, p);

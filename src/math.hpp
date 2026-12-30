@@ -42,6 +42,8 @@ inline Vec3 forward(Quat q) { return rotate(q, {0, 0, 1}); }
 inline Vec3 right(Quat q) { return rotate(q, {1, 0, 0}); }
 inline Quat yaw(float radians) { return {0, std::sin(radians / 2), 0, std::cos(radians / 2)}; }
 inline float yawOf(Quat q) { Vec3 f = forward(q); return std::atan2(f.x, f.z); }
+// How far it is turned around the vertical, however it leans
+inline float twistOf(Quat q) { return std::remainder(2 * std::atan2(q.y, q.w), 2 * kPi); }
 // A rotation whose z axis points along `d`.
 inline Quat lookAlong(Vec3 d) {
     d = normalized(d);
