@@ -35,7 +35,10 @@ inline Lobby classifyLobby(LobbyInfo const& i) {
     return i.isPrivate && i.gameMode ? Lobby::Public : Lobby::Unknown;
 }
 
-// The lobby for the mods that tag other players. People only get in by typing this code. It has to be private.
+// Where the mods that tag other players can work at all. Never in a public lobby, also not with the override below.
+inline bool canAgree(LobbyInfo const& i) { auto l = classifyLobby(i); return l == Lobby::Private || l == Lobby::Modded; }
+// In this one they work on everyone, because people only get in by typing its code. It has to be private. In any
+// other, only on players who agreed (consent.hpp).
 inline constexpr std::string_view kClubCode = "HYPERVIPER";
 inline bool isClubLobby(LobbyInfo const& i, std::string_view code) {
     if (!i.inRoom.value_or(false) || !i.isPrivate.value_or(false) || code.size() != kClubCode.size()) return false;

@@ -745,6 +745,7 @@ void setInfectionFrom(std::optional<int> players) {
     static Rule<int> rule;
     rule.set(tagFrom, players);
 }
+static Il2CppObject* agreeRound() { return canAgree(lobbyInfo()) ? tagRound() : nullptr; }
 static Il2CppObject* clubRound() { return isClubLobby(lobbyInfo(), roomName()) ? tagRound() : nullptr; }
 void stopTagging(bool on) {
     static Rule<float> rule;
@@ -1831,8 +1832,8 @@ static std::vector<TagPlayer> playersIn(Il2CppObject* g) {
         auto* person = who > 0 ? personOf(s.rig) : nullptr;
         auto parts = person ? rigTransforms(s.rig) : std::nullopt;
         if (!parts) continue;
-        auto head = poseOf(parts->head), hand = poseOf(parts->right);
-        if (head && hand) all.push_back({who, head->pos, get<bool>(tagHas, g, person).value_or(false), hand->pos});
+        auto head = poseOf(parts->head), hand = poseOf(parts->right), left = poseOf(parts->left);
+        if (head && hand && left) all.push_back({who, head->pos, get<bool>(tagHas, g, person).value_or(false), hand->pos, left->pos});
     }
     return all;
 }
@@ -1840,14 +1841,14 @@ static Il2CppObject* personNow(int who) {
     for (auto& s : seen) if (who > 0 && around(s) && actorOf(s.rig) == who) return personOf(s.rig);
     return nullptr;
 }
-std::vector<TagPlayer> tagPlayers() { return playersIn(clubRound()); }
+std::vector<TagPlayer> tagPlayers() { return playersIn(agreeRound()); }
 std::vector<TagPlayer> taggedAround() {
     auto all = playersIn(lobbyInfo().inRoom.value_or(false) ? tagRound() : nullptr);
     std::erase_if(all, [](auto& p) { return !p.tagged; });
     return all;
 }
 bool tagOther(int who, bool on) {
-    auto* g = hosting() ? clubRound() : nullptr;
+    auto* g = hosting() ? agreeRound() : nullptr;
     auto* person = g ? personNow(who) : nullptr;
     return person && setTagged(g, person, on);
 }

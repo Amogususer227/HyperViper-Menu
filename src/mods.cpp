@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "bot.hpp"
+#include "consent.hpp"
 #include "effects.hpp"
 #include "log.hpp"
 #include "menu_state.hpp"
@@ -249,16 +250,34 @@ void goHead(Frame& f, Vec3 to) { go(f, f.pos + (to - f.head.pos)); }
 
 bool noclipWanted = false;  // set again every frame by whichever mod wants it
 
-// ---- Tagging others, only in the HYPERVIPER lobby ----
+// ---- Tagging others: whoever agreed, or everyone in the HYPERVIPER lobby ----
 // The host decides who is tagged, so for them it happens at once. Anyone else has to be tagged, goes to the
 // player, tags them like a touch does, and comes back.
 std::vector<std::pair<int, bool>> tagQueue;
 int auraRange = 1;
 float auraSize() { return std::array{2.0f, 4.0f, 8.0f}[static_cast<size_t>(auraRange)]; }
+Consent consent;
+bool inClub() { return isClubLobby(game::lobbyInfo(), game::roomName()); }
+// Everything below takes the players from here
+std::vector<game::TagPlayer> agreedPlayers() {
+    auto all = game::tagPlayers();
+    if (!inClub()) std::erase_if(all, [](auto& p) { return !consent.agreed(p.who); });
+    return all;
+}
+void watchSigns(double now) {
+    static Every ready;
+    if (!ready(0.1)) return;
+    auto lobby = game::lobbyInfo();
+    if (!canAgree(lobby)) return consent.clear();
+    consent.enter(game::roomName());
+    for (auto& p : game::tagPlayers()) consent.see(p.who, Consent::handOnHead(p.at, p.hand) || Consent::handOnHead(p.at, p.left), now);
+    consent.tidy(now);
+}
 bool tagHost() { return game::tagState() != game::TagState::NotHost; }
 struct { bool away = false, self = false; int who = -1, touches = 0; double since = 0; Vec3 home; } visit;
-void stopTags() { tagQueue.clear(); visit = {}; }
+void stopTags() { tagQueue.clear(); visit = {}; consent.clear(); }
 void tickTags(Frame& f) {
+    watchSigns(f.time);
     auto stay = [&f](int who, Vec3 at) {
         auto& v = visit;
         if (!v.away) v.away = true, v.home = f.pos, v.who = -1;
@@ -283,12 +302,13 @@ void tickTags(Frame& f) {
         if (ready(0.1)) {
             auto [who, on] = tagQueue.front();
             tagQueue.erase(tagQueue.begin());
-            if (game::tagPlayers().empty()) tagQueue.clear();
-            else game::tagOther(who, on);
+            auto all = agreedPlayers();
+            if (all.empty()) tagQueue.clear();
+            else if (std::any_of(all.begin(), all.end(), [who](auto& p) { return p.who == who; })) game::tagOther(who, on);
         }
     } else if (!tagQueue.empty()) {
         auto [who, on] = tagQueue.front();
-        auto all = game::tagPlayers();
+        auto all = agreedPlayers();
         auto p = std::find_if(all.begin(), all.end(), [who](auto& o) { return o.who == who; });
         if (!on || !game::amTagged().value_or(false) || all.empty()) tagQueue.clear();
         else if (p == all.end() || p->tagged) tagQueue.erase(tagQueue.begin());
@@ -323,7 +343,7 @@ void queueTags(std::vector<game::TagPlayer> const& who, bool on) {
 }
 // Nearest to you first
 std::vector<game::TagPlayer> tagTargets(Frame& f, bool tagged) {
-    auto all = game::tagPlayers();
+    auto all = agreedPlayers();
     std::erase_if(all, [&](auto& p) { return p.tagged != tagged; });
     std::sort(all.begin(), all.end(), [&](auto& a, auto& b) { return length(a.at - f.head.pos) < length(b.at - f.head.pos); });
     return all;
@@ -341,16 +361,24 @@ template <int I> std::optional<game::TagPlayer> aimedPlayer(Frame& f) {
     Vec3 from = guns[I].hand.pos, way = pointing(guns[I].hand);
     std::optional<game::TagPlayer> best;
     float nearest = 0.6f;
-    for (auto& p : game::tagPlayers()) {
+    for (auto& p : agreedPlayers()) {
         float along = dot(p.at - from, way), off = length(p.at - (from + way * along));
         if (along > 0 && off < nearest) nearest = off, best = p;
     }
     return best;
 }
 char const* clubNote() {
-    if (!isClubLobby(game::lobbyInfo(), game::roomName())) return "Join HYPERVIPER";
+    if (!canAgree(game::lobbyInfo())) return "Join a private lobby";
     if (!game::amTagged()) return "No tag game";
+    if (!inClub() && !consent.count()) return "Nobody agreed yet";
     return tagHost() ? "Ready" : *game::amTagged() ? "Ready, not host" : "Get tagged first";
+}
+char const* askNote() {
+    static std::string text;
+    if (inClub()) return "Not needed here";
+    text = std::to_string(consent.count()) + " of " + std::to_string(consent.around()) + " agreed";
+    if (int left = consent.asking(clock_)) text += ", " + std::to_string(left) + " s";
+    return text.c_str();
 }
 
 struct Pearl { bool holding = false, flying = false; Vec3 at, vel, hand; double thrown = 0; Object ball; } pearl;
@@ -1172,8 +1200,11 @@ std::vector<Category> build() {
 
     Mod club = action("Lobby Status", Need::Tagging, [](Frame&) {});
     club.note = clubNote;
-    all.push_back({"HYPERVIPER Lobby", {
+    Mod ask = action("Ask to Join", Need::Tagging, [](Frame& f) { if (canAgree(game::lobbyInfo())) consent.ask(f.time); });
+    ask.note = askNote;
+    all.push_back({"Tag Mods", {
         club,
+        ask,
         toggle("Tag Gun [RG + RT]", Need::Tagging, [](Frame& f) { if (auto p = aimedPlayer<kTagGun>(f)) queueTags({*p}, true); }, dropGun<kTagGun>),
         toggle("Untag Gun [RG + RT]", Need::Tagging, [](Frame& f) { if (auto p = aimedPlayer<kUntagGun>(f)) queueTags({*p}, false); }, dropGun<kUntagGun>),
         toggle("Tag All Except Gun [RG + RT]", Need::Tagging, [](Frame& f) {

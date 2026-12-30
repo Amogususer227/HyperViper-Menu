@@ -12,6 +12,7 @@
 #include "fake_bot.hpp"
 #include "legs.hpp"
 #include "about.hpp"
+#include "consent.hpp"
 #include "game.hpp"
 #include "imgui_menu.hpp"
 #include "menu_state.hpp"
@@ -143,7 +144,7 @@ bool tagMe(bool on) {
     return sim::tag = on ? TagState::Tagged : TagState::Free, sim::tagChanges++, sim::changes++, true;
 }
 std::vector<TagPlayer> tagPlayers() {
-    bool open = isClubLobby(sim::lobby, sim::room) && sim::tag != TagState::NoTagGame;
+    bool open = canAgree(sim::lobby) && sim::tag != TagState::NoTagGame;
     return open ? sim::crowd : std::vector<TagPlayer>{};
 }
 bool tagOther(int who, bool on) {
@@ -486,7 +487,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 462 + kExtra);  // README.md says how many
+    CHECK(total == 463 + kExtra);  // README.md says how many
 }
 
 static void enableAll() {
@@ -2957,7 +2958,7 @@ static void testClub() {
     auto& status = modNamed("Lobby Status");
     auto reset = [] {
         auto at = [](float z) { return sim::head.pos + Vec3{0, 0, z}; };
-        sim::crowd = {{1, at(3), false, {}}, {2, at(6), false, {}}, {3, at(20), false, {}}}, sim::tags.clear();
+        sim::crowd = {{1, at(3), false, {}, {}}, {2, at(6), false, {}, {}}, {3, at(20), false, {}, {}}}, sim::tags.clear();
     };
     auto did = [](Tags const& want) { frames(72); bool same = sim::tags == want; sim::tags.clear(); return same; };
     char const* buttons[]{"Tag All", "Untag All", "Tag Random", "Tag Nearest", "Tag Farthest"};
@@ -2974,7 +2975,7 @@ static void testClub() {
         sim::in = {};
     };
     sim::lobby = {true, true, "x"}, sim::tag = T::Tagged, sim::room = "MYROOM7";
-    CHECK(status.label() == "Lobby Status: Join HYPERVIPER");
+    CHECK(status.label() == "Lobby Status: Nobody agreed yet");
     nothing();
     CHECK(!sim::noTagging);
     sim::room = "HYPERVIPER", sim::lobby = {true, false, "forest;MODDED_X;MODDED_Casual;;"};
@@ -3072,6 +3073,57 @@ static void testClub() {
     sim::meTagged = false, click("Tag Self"), walk(250);
     CHECK(length(sim::pos - home) < 0.1f);
     sim::crowd.clear(), sim::tags.clear(), sim::room = "MYROOM7", sim::tag = T::Free;
+    clean();
+}
+
+static void testConsent() {
+    Vec3 head{1, 2, 3};
+    CHECK(Consent::handOnHead(head, head + Vec3{0.05f, 0.2f, 0}) && !Consent::handOnHead(head, head + Vec3{0.3f, -0.4f, 0}) && !Consent::handOnHead(head, head + Vec3{0.5f, 0.2f, 0}) && !Consent::handOnHead(head, head + Vec3{0, 0.8f, 0}));
+    clean();
+    sim::lobby = {true, true, "x"}, sim::room = "JOHN123", sim::tag = game::TagState::Free;
+    auto at = [](float z) { return sim::head.pos + Vec3{0, 0, z}; };
+    sim::crowd = {{1, at(3), false, {}, {}}, {2, at(6), false, {}, {}}};
+    auto sign = [](size_t i, bool on, bool left = false) { (left ? sim::crowd[i].left : sim::crowd[i].hand) = on ? sim::crowd[i].at + Vec3{0, 0.2f, 0} : Vec3{}; };
+    auto all = [] { sim::tags.clear(), click("Tag All"), frames(72); for (auto& p : sim::crowd) p.tagged = false; std::vector<int> who; for (auto& t : sim::tags) who.push_back(t.first); return who; };
+    using Who = std::vector<int>;
+    auto& ask = modNamed("Ask to Join");
+    frames(20);
+    CHECK(ask.label() == "Ask to Join: 0 of 2 agreed" && all() == Who{});
+    // Without a question the sign means nothing, also when they are still holding it as you ask
+    sign(0, true), frames(72 * 5);
+    CHECK(all() == Who{});
+    click("Ask to Join"), frames(72);
+    CHECK(all() == Who{});
+    // Too short
+    sign(0, false), frames(20), sign(0, true), frames(72 * 2), sign(0, false), frames(72 * 2);
+    CHECK(all() == Who{});
+    sign(0, true, true), frames(72 * 4);
+    CHECK(all() == Who{1} && ask.label().rfind("Ask to Join: 1 of 2 agreed, ", 0) == 0);
+    // Holding on doesn't change it back. The same sign later stops it, also without a question
+    frames(72 * 5);
+    CHECK(all() == Who{1});
+    sign(0, false, true), frames(72 * 60);
+    CHECK(all() == Who{1} && ask.label() == "Ask to Join: 1 of 2 agreed");
+    sign(0, true), frames(72 * 4);
+    CHECK(all() == Who{});
+    sign(0, false), frames(20), sign(0, true), frames(72 * 4), sign(0, false);
+    CHECK(all() == Who{});
+    // Everyone, then one leaves and another player comes
+    click("Ask to Join"), sign(0, true), sign(1, true), frames(72 * 4), sign(0, false), sign(1, false);
+    CHECK((all() == Who{1, 2}));
+    auto two = sim::crowd[1];
+    sim::crowd.pop_back(), frames(72 * 6), sim::crowd.push_back(two), frames(20);
+    CHECK(all() == Who{1});
+    // Another lobby starts with nobody, and a public one never works
+    sim::room = "JOHN124", frames(20);
+    CHECK(all() == Who{});
+    click("Ask to Join"), sign(0, true), frames(72 * 4), sign(0, false);
+    CHECK(all() == Who{1});
+    sim::lobby = {true, false, "forest;DEFAULT;Casual;;"}, frames(72);
+    CHECK(all() == Who{} && !canAgree(sim::lobby));
+    sim::lobby = {true, true, "x"}, frames(72);
+    CHECK(all() == Who{});
+    sim::crowd.clear(), sim::tags.clear(), sim::room = "MYROOM7";
     clean();
 }
 
@@ -3428,6 +3480,7 @@ int main() {
     testProjectiles();
     testAdvantages();
     testClub();
+    testConsent();
     testOthers();
     testBot();
 #ifdef HV_STEAM

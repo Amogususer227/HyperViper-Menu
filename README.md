@@ -1,14 +1,14 @@
 # HyperViper Menu
 
-A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 20 categories, 462 mods
+A Gorilla Tag mod menu for rooted Quest headsets, with its own launcher app: 20 categories, 463 mods
 and settings, saved settings, an on-screen list of enabled mods, and 9 themes. The main theme,
 **HyperViper**, fades from purple to black and back. **ii Orange** and the others are in Menu Settings. The magnifying glass opens
 a search with a keyboard, and the menu floats in front of you.
 
 By default, mods run only outside a lobby or in private/modded lobbies. Public and unknown lobbies
 lock mods until the lobby state is safe. Mods change only your own player, what you see and the rules of a lobby you host. The only
-ones that act on other players are in the **HYPERVIPER Lobby** tab. They tag and untag, and work only in a private
-lobby with the code HYPERVIPER. Without being its host you can only tag, and the menu takes you to the player for it. Modding can still get your account banned.
+ones that act on other players are in the **Tag Mods** tab. They tag and untag, and work only on players
+who agreed, or in a private lobby with the code HYPERVIPER. Never in a public lobby. Without being its host you can only tag, and the menu takes you to the player for it. Modding can still get your account banned.
 
 The lobby restriction has an explicit CMake override:
 `-DHV_FORCE_ALLOW_ALL_LOBBIES=ON`. It is off by default.
@@ -62,7 +62,8 @@ can't update launchers you already gave out.
 - **Rig** changes how your own monkey looks to you and to the others in your lobby.
 - **Projectiles** drops, launches or places the game's own throwables. Everyone in the lobby sees them.
 - **Advantages** has tag mods for yourself, and tag or infection rules for a lobby that you host.
-- **HYPERVIPER Lobby** tags and untags other players, only in a private lobby with that code. Untagging needs you to be its host.
+- **Tag Mods** tags and untags players who agreed. Send them a message with what the sign means, press **Ask to Join**, and
+  whoever holds a hand on their head for 3 seconds joins. The same sign stops it. Untagging needs you to be the host.
 - **Sound** plays the game's own sounds. Only you hear them.
 - **Microphone** stays muted when you want it to.
 - **Return** goes back to the categories. **Disconnect** leaves the lobby.

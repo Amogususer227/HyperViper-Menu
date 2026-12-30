@@ -60,11 +60,11 @@ bool tagMe(bool on);
 std::optional<bool> amTagged();  // also when someone else is the host. Nothing if this is no tag game
 // How many players it takes for infection instead of tag. Nothing puts the game's own number back.
 void setInfectionFrom(std::optional<int> players);
-struct TagPlayer { int who; Vec3 at; bool tagged; Vec3 hand; };
-std::vector<TagPlayer> tagPlayers();   // the others, only in a lobby with kClubCode. Anywhere else there are none
+struct TagPlayer { int who; Vec3 at; bool tagged; Vec3 hand, left; };
+std::vector<TagPlayer> tagPlayers();   // the others, only in a private or modded lobby. Ask agreedPlayers() who may be tagged
 std::vector<TagPlayer> taggedAround(); // everyone who can tag you, in any lobby
-bool tagOther(int who, bool on);       // as the host of a lobby with kClubCode
-// Tells the host that you tagged someone, as the game does when you touch them. Only in a lobby with kClubCode,
+bool tagOther(int who, bool on);       // as the host of a private or modded lobby
+// Tells the host that you tagged someone, as the game does when you touch them. Only in a private or modded lobby,
 // while you are tagged and really next to them.
 bool touchTag(int who);
 bool onlyOneIt();             // tag instead of infection
