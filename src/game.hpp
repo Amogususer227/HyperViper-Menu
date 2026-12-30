@@ -28,7 +28,7 @@ enum class Need {
     None, Move, Noclip, Turn, Raycast, Touch, Jump, Slide, Freeze, Arms, Hands, TimeScale, Sky, Weather, Fog,
     Light, View, Lod, Textures, Smoothing, Volume, Physics, Leave, Rig, Sounds, Mic, Panel,
     Models, Body, Voice, Hide, Snow, Leaves, SkyColor, Ambience, Cosmetics,
-    MapZones, Wind, Nickname, Gravity, Clock, Ping
+    MapZones, Wind, Nickname, Gravity, Clock, Ping, Others
 };
 bool has(Need n);
 
@@ -59,6 +59,9 @@ void setController(bool left, Vec3 p);
 std::optional<Vec3> raycast(Vec3 from, Vec3 direction, float distance, Vec3* normal = nullptr);
 void vibrate(bool leftHand, float strength, float seconds);
 void leaveLobby();
+
+// Whose monkey: your own, or another player's number in the lobby
+inline constexpr int kMe = 0;
 
 // How your torso and elbows bend with the game's body tracking, compared to the rest of your monkey
 struct Torso {
@@ -120,9 +123,9 @@ void hideLeaves(bool on);
 void setAmbience(bool on);
 void hideCosmetics(bool on);  // the ones on your own head
 void setSkyColor(std::optional<Color> c);  // empty = the game's own sky
-void hideMonkey(bool on);     // your own body, for you
-float voice();                // how loud you're talking
-Color monkeyColor();
+void hideMonkey(bool on, int who = kMe);  // only the body, and only for you
+float voice(int who = kMe);               // how loud they're talking
+Color monkeyColor(int who = kMe);
 // Your own name, how hard you fall, how fast time goes and how long a message to the server takes
 std::string nickname();
 float worldGravity();
@@ -192,8 +195,8 @@ private:
 struct Picture { int width, height; std::vector<unsigned char> pixels; };  // 4 bytes each, first row at the bottom
 // Parts of your monkey. World means it isn't attached to anything.
 enum class Bone { World, Torso, LeftUpperArm, LeftForearm, LeftHand, RightUpperArm, RightForearm, RightHand };
-std::optional<Pose> bone(Bone b);
-float monkeySize();  // 1 unless the game made you bigger or smaller
+std::optional<Pose> bone(Bone b, int who = kMe);
+float monkeySize(int who = kMe);  // 1 unless the game made you bigger or smaller
 
 // A shape made of triangles that only you see. Solid ones hide what's behind them, and glowing ones are see-through.
 class Model {
@@ -206,7 +209,7 @@ public:
     void setMesh(PanelMesh const& mesh);
     void setPoints(std::vector<Vec3> const& at);  // as many as before
     void setUv(std::vector<Vec2> const& uv);
-    bool attach(Bone b);                // it then moves with that part of your monkey
+    bool attach(Bone b, int who = kMe);  // it then moves with that part of the monkey
     void setPose(Pose p, Vec3 size);    // compared to what it is attached to
     void setColor(Color c);
 
@@ -217,5 +220,15 @@ private:
 
 // Runs `posed` every frame just after everyone's arms and body are bent. False if that isn't possible.
 bool whenPosed(void (*posed)());
+
+// ---- Other menu users ----
+// A short note that everyone in your lobby can read, stored with your player by the game's own network system.
+// Empty takes it away. Outside a lobby that happens on your side only, so it can't come along to the next one.
+void shareNote(std::string const& note);
+std::string sharedNote();  // the note as it is now
+struct Body { Pose head, left, right; };  // someone's head and controllers
+std::optional<Body> body(int who);
+struct Note { int who; std::string text; };
+std::vector<Note> notes();  // from the other players whose monkeys are around
 
 }  // namespace game

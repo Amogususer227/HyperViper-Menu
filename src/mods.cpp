@@ -11,8 +11,10 @@
 #include <sstream>
 
 #include "bot.hpp"
+#include "effects.hpp"
 #include "log.hpp"
 #include "menu_state.hpp"
+#include "others.hpp"
 #include "rig.hpp"
 #include "sound.hpp"
 #include "visual.hpp"
@@ -27,6 +29,7 @@
 
 using game::Need, game::Object, game::Shape, game::Tune, game::Quality;
 using In = game::Input;
+using namespace props;
 
 MenuSettings menuSettings;
 bool menuOpen = false;
@@ -40,7 +43,6 @@ namespace {
 
 constexpr float kGravity = 9.81f;
 constexpr Vec3 kUp{0, 1, 0};
-constexpr Quat kNoTurn{};
 
 // ---- Making a mod ----
 using K = Mod::Kind;
@@ -59,54 +61,13 @@ int predictionAmount = 1;
 constexpr float kPredictions[]{0.0125f, 0.025f, 0.05f, 0.1f};  // seconds ahead, twice ii's amounts
 constexpr float kTurnSpeeds[]{60, 120, 200};
 constexpr Vec3 kPlatSizes[]{{0.025f, 0.15f, 0.2f}, {0.025f, 0.3f, 0.4f}, {0.025f, 0.3f, 0.8f}, {0.025f, 1, 1}};
-constexpr Color kColors[]{{1, 0.5f, 0}, {0.2f, 0.45f, 0.85f}, {0.9f, 0.15f, 0.15f}, {0.2f, 0.75f, 0.3f},
-                          {0.6f, 0.25f, 0.85f}, {1, 0.45f, 0.7f}, {1, 1, 1}, {0.05f, 0.05f, 0.05f}};
 std::vector<char const*> colorNames() {
     return {"Orange", "Blue", "Red", "Green", "Purple", "Pink", "White", "Black"};
 }
 float fly() { return kFlySpeeds[flySpeed]; }
 
-double clock_ = 0;  // time of the current frame
-
 // ---- Objects made by mods ----
-// A capped list, optionally with a lifetime, so nothing can pile up and slow the game.
-struct Pool {
-    size_t cap;
-    double life;  // seconds, 0 = until cleared
-    std::deque<std::pair<Object, double>> items = {};
-    void add(Object o) {
-        if (items.size() >= cap) pop();
-        items.emplace_back(std::move(o), clock_);
-    }
-    void pop() { items.front().first.destroy(); items.pop_front(); }
-    void expire() { while (life > 0 && !items.empty() && clock_ - items.front().second > life) pop(); }
-    void clear() { while (!items.empty()) pop(); }
-};
-Pool ice{40, 3}, leftovers{12, 5}, builds{150, 0}, drawing{250, 0}, trails{90, 1.5}, crumbs{60, 30},
-    sparks{40, 0.4}, floors{36, 1.2}, shots{40, 5};
-
-// A fixed set of objects that follow the player while a mod is on.
-template <size_t N>
-struct Props {
-    std::array<Object, N> items;
-    template <class Make>
-    void ensure(Make make) {
-        for (size_t i = 0; i < N; i++)
-            if (!items[i].alive()) { items[i].destroy(); items[i] = make(i); }
-    }
-    void clear() { for (auto& o : items) o.destroy(); }
-};
-Object cube(Vec3 size, Color c, bool solid = false) { return Object::shape(Shape::Cube, size, c, solid); }
-Object ball(float size, Color c, bool solid = false) { return Object::shape(Shape::Ball, {size, size, size}, c, solid); }
-
-struct Every {  // true at most once per interval
-    double last = -1;
-    bool operator()(double interval) {
-        if (clock_ - last < interval) return false;
-        last = clock_;
-        return true;
-    }
-};
+Pool ice{40, 3}, leftovers{12, 5}, builds{150, 0}, drawing{250, 0}, shots{40, 5};
 
 // ---- Movement helpers ----
 void push(Frame& f, Vec3 accel) { f.vel = f.vel + accel * f.dt; }
@@ -616,20 +577,10 @@ void draw(Frame& f, Color c) {
 // ---- Effects ----
 bool rainbowTrails = false;
 float seconds() { return static_cast<float>(clock_); }
-Vec3 around(float angle, float radius, float y) { return {std::cos(angle) * radius, y, std::sin(angle) * radius}; }
-template <bool Left> void trail(Frame& f) {
-    static Every ready;
-    if (!ready(0.04)) return;
-    auto o = ball(0.035f, rainbowTrails ? rainbow(seconds() * 0.4f) : kColors[Left ? 1 : 0]);
-    o.setPose({Left ? f.left.pos : f.right.pos, kNoTurn});
-    trails.add(std::move(o));
+Effects effects;
+template <Effects::Kind K> Mod effect() {
+    return toggle(Effects::kNames[K], Need::None, [](Frame& f) { effects.tick(K, {f.head, f.left, f.right}, rainbowTrails); }, [] { effects.stop(K); });
 }
-Props<12> halo, bodyRing;
-Props<4> orbit;
-Props<5> crown;
-Props<2> handCubes, lasers;
-Props<8> wings, fireflies;
-Props<6> tail;
 
 // ---- HUD ----
 Object hudText;
@@ -1090,82 +1041,13 @@ std::vector<Category> build() {
     }});
 
     all.push_back({"Effects", {
-        toggle("Left Hand Trail", Need::None, trail<true>), toggle("Right Hand Trail", Need::None, trail<false>),
+        effect<Effects::LeftTrail>(), effect<Effects::RightTrail>(),
         flag<&rainbowTrails>("Rainbow Trails"),
-        toggle("Breadcrumbs", Need::None, [](Frame& f) {
-            static Every ready;
-            if (!ready(0.5)) return;
-            auto o = ball(0.08f, rainbow(seconds() * 0.1f));
-            o.setPose({f.head.pos - kUp * 0.8f, kNoTurn});
-            crumbs.add(std::move(o));
-        }, [] { crumbs.clear(); }),
-        toggle("Halo", Need::None, [](Frame& f) {
-            halo.ensure([](size_t) { return ball(0.04f, {1, 0.85f, 0.3f}); });
-            for (size_t i = 0; i < 12; i++) halo.items[i].setPose({f.head.pos + around(seconds() + static_cast<float>(i) * kPi / 6, 0.18f, 0.28f), kNoTurn});
-        }, [] { halo.clear(); }),
-        toggle("Crown", Need::None, [](Frame& f) {
-            crown.ensure([](size_t) { return cube({0.03f, 0.1f, 0.03f}, {1, 0.8f, 0.1f}); });
-            for (size_t i = 0; i < 5; i++) crown.items[i].setPose(f.head * Pose{around(static_cast<float>(i) * 2 * kPi / 5, 0.11f, 0.2f), kNoTurn});
-        }, [] { crown.clear(); }),
-        toggle("Orbiting Balls", Need::None, [](Frame& f) {
-            orbit.ensure([](size_t i) { return ball(0.1f, kColors[i]); });
-            for (size_t i = 0; i < 4; i++) orbit.items[i].setPose({torso(f) + around(seconds() * 2 + static_cast<float>(i) * kPi / 2, 0.7f, std::sin(seconds() * 3 + static_cast<float>(i)) * 0.2f), kNoTurn});
-        }, [] { orbit.clear(); }),
-        toggle("Body Ring", Need::None, [](Frame& f) {
-            bodyRing.ensure([](size_t) { return cube({0.05f, 0.05f, 0.05f}, {1, 1, 1}); });
-            for (size_t i = 0; i < 12; i++) {
-                float n = static_cast<float>(i);
-                bodyRing.items[i].setPose({torso(f) + around(n * kPi / 6 - seconds(), 0.5f, std::sin(seconds() * 1.5f) * 0.4f), yaw(seconds() * 3)});
-                bodyRing.items[i].setColor(rainbow(n / 12 + seconds() * 0.3f));
-            }
-        }, [] { bodyRing.clear(); }),
-        toggle("Hand Cubes", Need::None, [](Frame& f) {
-            handCubes.ensure([](size_t i) { return cube({0.07f, 0.07f, 0.07f}, kColors[i]); });
-            for (size_t i = 0; i < 2; i++) handCubes.items[i].setPose({(i ? f.left : f.right).pos + kUp * 0.15f, yaw(seconds() * 3)});
-        }, [] { handCubes.clear(); }),
-        toggle("Wings", Need::None, [](Frame& f) {
-            wings.ensure([](size_t) { return cube({0.28f, 0.03f, 0.1f}, {1, 1, 1}); });
-            Pose back{torso(f), yaw(yawOf(f.head.rot))};
-            for (size_t i = 0; i < 8; i++) {
-                float side = i < 4 ? 1.0f : -1.0f, n = static_cast<float>(i % 4), a = side * (0.5f + 0.35f * std::sin(seconds() * 4));
-                Quat r{0, 0, std::sin(a / 2), std::cos(a / 2)};
-                wings.items[i].setPose(back * Pose{Vec3{0, 0, -0.18f - n * 0.05f} + rotate(r, {side * (0.2f + n * 0.17f), 0, 0}), r});
-            }
-        }, [] { wings.clear(); }),
-        toggle("Tail", Need::None, [](Frame& f) {
-            tail.ensure([](size_t i) { return ball(0.09f - static_cast<float>(i) * 0.01f, {0.45f, 0.3f, 0.2f}); });
-            Pose back{f.head.pos - kUp * 0.6f, yaw(yawOf(f.head.rot))};
-            for (size_t i = 0; i < 6; i++) { float n = static_cast<float>(i); tail.items[i].setPose(back * Pose{{std::sin(seconds() * 3 - n * 0.5f) * 0.03f * n, n * n * 0.01f, -0.2f - n * 0.08f}, kNoTurn}); }
-        }, [] { tail.clear(); }),
-        toggle("Fireflies", Need::None, [](Frame& f) {
-            fireflies.ensure([](size_t) { return ball(0.025f, {1, 1, 0.4f}); });
-            for (size_t i = 0; i < 8; i++) {
-                float n = static_cast<float>(i) * 1.7f, t = seconds();
-                fireflies.items[i].setPose({f.head.pos + Vec3{std::sin(t * 0.7f + n) * 1.3f, std::sin(t * 1.1f + n * 2) * 0.6f, std::cos(t * 0.9f + n * 3) * 1.3f}, kNoTurn});
-            }
-        }, [] { fireflies.clear(); }),
-        toggle("Sparkle Hands", Need::None, [](Frame& f) {
-            static Every ready;
-            static int n = 0;
-            if (!ready(0.03)) return;
-            float a = static_cast<float>(n++) * 2.4f;
-            auto o = ball(0.015f, rainbow(a));
-            o.setPose({(n & 1 ? f.left : f.right).pos + around(a, 0.09f, std::sin(a * 1.7f) * 0.09f), kNoTurn});
-            sparks.add(std::move(o));
-        }, [] { sparks.clear(); }),
-        toggle("Laser Pointers", Need::None, [](Frame& f) {
-            lasers.ensure([](size_t) { return cube({0.006f, 20, 0.006f}, {1, 0.1f, 0.1f}); });
-            for (size_t i = 0; i < 2; i++) lasers.items[i].setPose((i ? f.left : f.right) * Pose{{0, -10, 0}, kNoTurn});
-        }, [] { lasers.clear(); }),
+        effect<Effects::Breadcrumbs>(), effect<Effects::Halo>(), effect<Effects::Crown>(), effect<Effects::OrbitingBalls>(), effect<Effects::BodyRing>(),
+        effect<Effects::HandCubes>(), effect<Effects::Wings>(), effect<Effects::Tail>(), effect<Effects::Fireflies>(), effect<Effects::SparkleHands>(),
+        effect<Effects::LaserPointers>(),
         toggle("Jump Trajectory", Need::Raycast, trajectory, [] { for (auto& o : path) o.destroy(); }),
-        toggle("Disco Floor", Need::None, [](Frame& f) {
-            static Every ready;
-            if (!ready(0.15)) return;
-            Vec3 at = f.head.pos - kUp * 1.05f;
-            auto o = cube({0.45f, 0.02f, 0.45f}, rainbow(seconds()));
-            o.setPose({{std::round(at.x * 2) / 2, at.y, std::round(at.z * 2) / 2}, kNoTurn});
-            floors.add(std::move(o));
-        }, [] { floors.clear(); }),
+        effect<Effects::DiscoFloor>(),
     }});
 
     auto fog = [](char const* n, void (*tick)(Frame&)) { return toggle(n, Need::Fog, tick, game::resetFog, nullptr, kFog); };
@@ -1304,6 +1186,7 @@ std::vector<Category> build() {
         flag<&menuSettings.smoothDot>("Smooth Gun Pointer"),
         toggle("Hide Enabled Mods List", Need::None, nullptr, [] { menuSettings.showList = true; }, [] { menuSettings.showList = false; }),
         toggle("Hide FPS", Need::None, nullptr, [] { menuSettings.showFps = true; }, [] { menuSettings.showFps = false; }),
+        flag<&hideFromOthers>("Hide From Menu Users", Need::Others),
     }, true});
     return all;
 }
@@ -1462,7 +1345,8 @@ void pauseMods() {
     for (auto& c : categories())
         if (!c.alwaysAllowed)
             for (auto& m : c.mods) setRunning(m, false);
-    for (auto* p : {&ice, &leftovers, &builds, &drawing, &trails, &crumbs, &sparks, &floors, &shots, &dropped}) p->clear();
+    for (auto* p : {&ice, &leftovers, &builds, &drawing, &shots, &dropped}) p->clear();
+    effects.clear();
     game::setCollisions(true);
     hudText.destroy();
     listText.destroy();
@@ -1540,7 +1424,8 @@ void tickMods(Frame& f) {
             if (m.running && m.tick) m.tick(f);
     bot::tick(f);
     game::setCollisions(!noclipWanted);
-    for (auto* p : {&ice, &leftovers, &trails, &crumbs, &sparks, &floors, &shots}) p->expire();
+    for (auto* p : {&ice, &leftovers, &shots}) p->expire();
+    effects.expire();
     hud(f);
     enabledList(f);
     if (guardUntil < 0) guardUntil = f.time + 10;

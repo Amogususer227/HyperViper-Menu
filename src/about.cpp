@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "about.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <string_view>
 #include <unordered_map>
 
+#include "menu_state.hpp"
 #include "mods.hpp"
+#include "visual.hpp"
 
 namespace {
 struct Text { char const *what, *how = nullptr; };  // without `how`, it says what every switch, action or choice does
@@ -291,7 +295,7 @@ std::unordered_map<std::string_view, Text> const& texts() {
 
         // ---- Visual ----
         {"Weight Monkey", {"A dumbbell floats in front of you. Every lift makes your monkey more muscular. Only you see it.", "Grab it with grip, lower your hand, then curl it up to your shoulder. Five lifts is the most. Switch it off to go back to normal."}},
-        {"Workout Monkey", {"You start as a round, smooth monkey. The more you run, the slimmer you get, until you are normal and then muscular. Only you see it.", "Run and climb. It takes a few minutes. Switch it off to start over. Weight Monkey is the other way to get muscles."}},
+        {"Workout Monkey", {"You start as a round, smooth monkey. The more you run, the slimmer you get, until you are normal and then muscular. Only you see it.", "Run and climb. It takes a few minutes. Switch it off to start over."}},
         {"No Limb Mode", {"Hides your own monkey and shows a ball on each hand. Only you see it."}},
         {"Remove Cosmetics", {"Hides the cosmetics on your own head, so they don't block your view. Others still see them."}},
         {"Info Watch", {"A watch on your left wrist with the time and your FPS. Only you see it.", "Look at the back of your left wrist."}},
@@ -487,6 +491,7 @@ std::unordered_map<std::string_view, Text> const& texts() {
         {"Smooth Gun Pointer", {"The dot you aim with moves smoothly instead of shaking."}},
         {"Hide Enabled Mods List", {"Hides the list of mods that are on, at the top left of your view."}},
         {"Hide FPS", {"Hides the FPS number in the menu."}},
+        {"Hide From Menu Users", {"Other HyperViper users in your lobby can't see your visual mods, your menu or what you press. You still see theirs."}},
     };
     return all;
 }
@@ -521,6 +526,12 @@ About aboutMod(Mod const& mod) {
     About a{found == texts().end() ? "" : found->second.what, ""};
     a.how = found == texts().end() || !found->second.how ? usual(mod) : found->second.how;
     if (mod.need == game::Need::Rig && mod.kind == Mod::Toggle) a.what += " Others see it too.";
+    auto among = [&mod](auto const& names) { return std::find(names.begin(), names.end(), mod.name) != names.end(); };
+    if (among(Visuals::kNames) || among(Effects::kNames)) {
+        for (std::string_view alone : {" Only you see it.", " Only you see them."})
+            if (size_t at = a.what.find(alone); at != a.what.npos) a.what.erase(at, alone.size());
+        a.what += " Only you and other HyperViper users see it.";
+    }
     return a;
 }
 size_t aboutCount() { return texts().size(); }
@@ -535,4 +546,24 @@ std::vector<std::string> wrapped(std::string const& text, float width, bool capi
         at = end + 1;
     }
     return lines;
+}
+
+std::string aboutPage(Mod const& mod, Color c, bool capitals, int& lines) {
+    auto words = aboutMod(mod);
+    std::string text;
+    char heading[24];
+    auto byte = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255); };
+    std::snprintf(heading, sizeof heading, "<color=#%02X%02X%02X>", byte(c.r), byte(c.g), byte(c.b));
+    lines = 0;
+    auto add = [&](std::string const& part, char const* before = "", char const* after = "") {
+        // A line is 1.15 letters high. A little is left over, so the game never has to shrink it.
+        for (auto& l : wrapped(part, menu::kAboutWidth / (menu::kAboutLine / 1.15f) * 0.95f, capitals))
+            text += (lines++ ? "\n" : "") + (before + l) + after;
+    };
+    add("What it does", heading, "</color>");
+    add(words.what);
+    add("");
+    add("How to use it", heading, "</color>");
+    add(words.how);
+    return text;
 }

@@ -5,6 +5,8 @@
 #include <array>
 #include <cstdio>
 #include <ctime>
+#include <map>
+#include <utility>
 
 #include "menu_state.hpp"
 #include "models.hpp"
@@ -28,7 +30,7 @@ struct Every {  // true at most once per interval
         return true;
     }
 };
-menu::Theme const& theme() { return menu::kThemes[static_cast<size_t>(menuSettings.theme)]; }
+menu::Theme const& theme(int t = menuSettings.theme) { return menu::kThemes[static_cast<size_t>(t)]; }
 
 // ---- What things are made of ----
 // The game's own light doesn't reach things made here, so each look is a picture of a lit ball. A point shows the
@@ -108,15 +110,15 @@ public:
         return model_.create(Model::Solid, looks(), mesh_);
     }
     // `at` is compared to the bone. The thing then moves with it by itself.
-    void place(Bone on, Pose at, float size, Vec3 eye) {
+    void place(Bone on, Pose at, float size, Vec3 eye, int who = game::kMe) {
         if (!model_.alive()) return;
-        if (on != on_ && !model_.attach(on)) return;
+        if (on != on_ && !model_.attach(on, who)) return;
         on_ = on;
         model_.setPose(at, {size, size, size});
         Pose world = at;
         float scale = size;
-        if (auto b = on == Bone::World ? std::nullopt : game::bone(on)) {
-            float m = game::monkeySize();
+        if (auto b = on == Bone::World ? std::nullopt : game::bone(on, who)) {
+            float m = game::monkeySize(who);
             world = *b * Pose{at.pos * m, at.rot};
             scale = size * m;
         }
@@ -146,16 +148,16 @@ public:
     bool shown() const { return model_.alive(); }
     void clear() { model_.destroy(); }
     // `grown` is 0 for a normal monkey, 1 for the full size, and -1 for the round Smooth Monkey
-    void draw(float grown, Vec3 eye) {
+    void draw(float grown, Vec3 eye, int who = game::kMe) {
         float round = std::clamp(-grown, 0.0f, 1.0f);
         grown = std::max(0.0f, grown);
-        auto torso = game::bone(Bone::Torso);
-        std::array<std::optional<Pose>, 4> arm{game::bone(Bone::LeftUpperArm), game::bone(Bone::LeftForearm), game::bone(Bone::RightUpperArm), game::bone(Bone::RightForearm)};
+        auto torso = game::bone(Bone::Torso, who);
+        std::array<std::optional<Pose>, 4> arm{game::bone(Bone::LeftUpperArm, who), game::bone(Bone::LeftForearm, who), game::bone(Bone::RightUpperArm, who), game::bone(Bone::RightForearm, who)};
         if (!torso || !arm[0] || !arm[1] || !arm[2] || !arm[3]) return;
         auto const& d = models::kMuscles;
         size_t count = d.at.size() / 3;
         if (big_.empty()) read(count);
-        float size = game::monkeySize();
+        float size = game::monkeySize(who);
         std::array<Turn, 4> turn;
         std::array<float, 2> flex;
         for (size_t i = 0; i < 4; i++) turn[i] = fromSculpt(*torso, *arm[i], i % 2 ? models::kForearm : models::kUpperArm, i >= 2, size);
@@ -188,10 +190,10 @@ public:
             model_.setUv(mesh_.uv);
         }
         if (!attached_) {
-            attached_ = model_.attach(Bone::Torso);
+            attached_ = model_.attach(Bone::Torso, who);
             model_.setPose({}, {1, 1, 1});
         }
-        model_.setColor(game::monkeyColor());
+        model_.setColor(game::monkeyColor(who));
     }
 
 private:
@@ -253,7 +255,8 @@ struct Gym {
     bool placed = false;
     struct Spark { Object ball; Vec3 at, vel; double until = 0; };
     std::array<Spark, 16> sparks;
-} gym;
+};
+Gym gym;
 
 // ---- Workout Monkey ----
 // You start as Smooth Monkey. Running makes you slimmer, then normal, and then the muscles come.
@@ -280,30 +283,73 @@ void stopWorkout() {
     workout.on = false, workout.ran = 0, workout.shown = -1, workout.touched = -100;
 }
 
-Pose handPose(Frame const& f, bool right) {
-    if (auto b = game::bone(right ? Bone::RightHand : Bone::LeftHand)) return *b;
+template <class B> Pose handPose(B const& f, bool right, int who = game::kMe) {
+    if (auto b = game::bone(right ? Bone::RightHand : Bone::LeftHand, who)) return *b;
     return right ? f.right : f.left;
 }
 Vec3 inPalm(bool right) { return {right ? 0.045f : -0.045f, 0.085f, 0}; }  // where a fist closes
 Quat const kGrip{0, -menu::kHalf, 0, menu::kHalf};                            // the bar runs towards the thumb
 
+void drawMuscles(Gym& g, int who) {
+    if (g.on && (g.reps > 0 || g.grown > 0.01f)) g.muscles.draw(std::max(0.0f, g.grown), g.eye, who);
+}
 void drawMuscles() {
-    if (gym.on && (gym.reps > 0 || gym.grown > 0.01f)) gym.muscles.draw(std::max(0.0f, gym.grown), gym.eye);
+    drawMuscles(gym, game::kMe);
     if (workout.on) workout.body.draw(workout.shown, workout.eye);
 }
-void rep(Frame const& f, Vec3 at) {
-    game::vibrate(gym.held == 0, 0.8f, 0.12f);
-    if (gym.reps < Gym::kMost) gym.reps++;
-    gym.speed += 1.6f;  // it swells past its size and settles
-    for (size_t i = 0; i < gym.sparks.size(); i++) {
-        auto& s = gym.sparks[i];
+void burst(Gym& g, Color c, double time) {
+    g.speed += 1.6f;  // it swells past its size and settles
+    for (size_t i = 0; i < g.sparks.size(); i++) {
+        auto& s = g.sparks[i];
         float a = static_cast<float>(i) * 2.4f, up = 0.4f + 0.12f * static_cast<float>(i % 5);
         s.ball.destroy();
-        s.ball = Object::shape(Shape::Ball, {0.018f, 0.018f, 0.018f}, i % 2 ? Color{1, 0.8f, 0.3f} : theme().on, false);
-        s.at = at;
+        s.ball = Object::shape(Shape::Ball, {0.018f, 0.018f, 0.018f}, i % 2 ? Color{1, 0.8f, 0.3f} : c, false);
+        s.at = g.at;
         s.vel = Vec3{std::cos(a) * 1.1f, up * 2.5f, std::sin(a) * 1.1f};
-        s.until = f.time + 0.6;
+        s.until = time + 0.6;
     }
+}
+// The dumbbell where it is now, the words above it, the sparks and how far the muscles have grown
+void showGym(Gym& g, int who, bool rightGrip, Quat handRot, Vec3 eye, float dt, double time) {
+    float size = game::monkeySize(who);
+    if (g.held >= 0) {
+        g.dumbbell.place(rightGrip ? Bone::RightHand : Bone::LeftHand, {inPalm(rightGrip), kGrip}, 1, eye, who);
+        g.turn = handRot * kGrip;
+    } else {
+        g.turn = mix(g.turn, yaw(yawOf(lookAlong(g.at - eye))), std::min(1.0f, 4 * dt));
+        float t = static_cast<float>(time);
+        g.dumbbell.place(Bone::World, {g.at + kUp * (0.012f * std::sin(t * 2)), g.turn * Quat{0, 0, std::sin(std::sin(t) * 0.04f), 1}}, size, eye, who);
+    }
+    if (!g.label.alive()) { g.label.destroy(); g.label = Object::text({0.24f, 0.035f}, {1, 0.86f, 0.5f}); }
+    char words[32];
+    if (g.reps == 0) std::snprintf(words, sizeof words, "%s", g.held >= 0 ? "Curl it up!" : "Grab me");
+    else std::snprintf(words, sizeof words, g.reps < Gym::kMost ? "%d / %d" : "MAX", g.reps, Gym::kMost);
+    g.label.setText(words);
+    Vec3 above = g.at + kUp * (0.13f * size);
+    g.label.setPose({above, lookAlong(above - eye)});
+
+    // Like a spring, so each step swells and settles
+    float want = static_cast<float>(g.reps) / Gym::kMost;
+    for (int i = 0; i < 4; i++) {
+        float step = dt / 4;
+        g.speed += ((want - g.grown) * 90 - g.speed * 9) * step;
+        g.grown += g.speed * step;
+    }
+    g.grown = std::clamp(g.grown, 0.0f, 1.25f);
+    for (auto& s : g.sparks) {
+        if (!s.ball.alive()) continue;
+        if (time > s.until) { s.ball.destroy(); continue; }
+        s.vel = s.vel - kUp * (6 * dt);
+        s.at = s.at + s.vel * dt;
+        float left = static_cast<float>(s.until - time) / 0.6f * 0.018f;
+        s.ball.setSize({left, left, left});
+        s.ball.setPose({s.at, {}});
+    }
+}
+void rep(Frame const& f) {
+    game::vibrate(gym.held == 0, 0.8f, 0.12f);
+    if (gym.reps < Gym::kMost) gym.reps++;
+    burst(gym, theme().on, f.time);
 }
 void lift(Frame& f) {
     auto& g = gym;
@@ -321,79 +367,127 @@ void lift(Frame& f) {
         }
 
     if (!g.dumbbell.show()) return;
+    bool right = g.held == 1;
     if (g.held >= 0) {
-        bool right = g.held == 1;
         g.at = palmAt(static_cast<size_t>(g.held));
         // One lift is from below your chest to your shoulder
         float height = (g.at.y - f.head.pos.y) / size;
         if (height < -0.42f) g.low = true;
-        if (g.low && height > -0.22f) { g.low = false; rep(f, g.at); }
-        g.dumbbell.place(right ? Bone::RightHand : Bone::LeftHand, {inPalm(right), kGrip}, 1, f.head.pos);
-        g.turn = handPose(f, right).rot * kGrip;
+        if (g.low && height > -0.22f) { g.low = false; rep(f); }
     } else {
         // It hovers where you left it, and comes back when you walk away
         Vec3 ahead = f.head.pos + flat(forward(f.head.rot)) * (0.55f * size) - kUp * (0.3f * size);
         if (length(g.at - f.head.pos) > 1.3f * size || std::fabs(g.at.y - f.head.pos.y) > 0.7f * size) g.at = g.at + (ahead - g.at) * std::min(1.0f, 5 * f.dt);
-        g.turn = mix(g.turn, yaw(yawOf(lookAlong(g.at - f.head.pos))), std::min(1.0f, 4 * f.dt));
-        float t = static_cast<float>(f.time);
-        g.dumbbell.place(Bone::World, {g.at + kUp * (0.012f * std::sin(t * 2)), g.turn * Quat{0, 0, std::sin(std::sin(t) * 0.04f), 1}}, size, f.head.pos);
     }
-
-    if (!g.label.alive()) { g.label.destroy(); g.label = Object::text({0.24f, 0.035f}, {1, 0.86f, 0.5f}); }
-    char words[32];
-    if (g.reps == 0) std::snprintf(words, sizeof words, "%s", g.held >= 0 ? "Curl it up!" : "Grab me");
-    else std::snprintf(words, sizeof words, g.reps < Gym::kMost ? "%d / %d" : "MAX", g.reps, Gym::kMost);
-    g.label.setText(words);
-    Vec3 above = g.at + kUp * (0.13f * size);
-    g.label.setPose({above, lookAlong(above - f.head.pos)});
-
-    // Like a spring, so each step swells and settles
-    float want = static_cast<float>(g.reps) / Gym::kMost;
-    for (int i = 0; i < 4; i++) {
-        float step = f.dt / 4;
-        g.speed += ((want - g.grown) * 90 - g.speed * 9) * step;
-        g.grown += g.speed * step;
-    }
-    g.grown = std::clamp(g.grown, 0.0f, 1.25f);
-    for (auto& s : g.sparks) {
-        if (!s.ball.alive()) continue;
-        if (f.time > s.until) { s.ball.destroy(); continue; }
-        s.vel = s.vel - kUp * (6 * f.dt);
-        s.at = s.at + s.vel * f.dt;
-        float left = static_cast<float>(s.until - f.time) / 0.6f * 0.018f;
-        s.ball.setSize({left, left, left});
-        s.ball.setPose({s.at, {}});
-    }
+    showGym(g, game::kMe, right, handPose(f, right).rot, f.head.pos, f.dt, f.time);
 }
-void dropDumbbell() {
-    gym.dumbbell.clear();
-    gym.muscles.clear();
-    gym.label.destroy();
-    for (auto& s : gym.sparks) s.ball.destroy();
-    gym.reps = 0, gym.held = -1;
-    gym.grown = gym.speed = 0;
-    gym.on = gym.placed = gym.low = false;
+void drop(Gym& g) {
+    g.dumbbell.clear();
+    g.muscles.clear();
+    g.label.destroy();
+    for (auto& s : g.sparks) s.ball.destroy();
+    g.reps = 0, g.held = -1;
+    g.grown = g.speed = 0;
+    g.on = g.placed = g.low = false;
 }
+void dropDumbbell() { drop(gym); }
 
 // ---- Info Watch ----
 struct Watch {
     bool on = false;
     Thing body{models::kWatch};
     Object face;
-} watch;
-void placeFace() {
-    if (!watch.on || !watch.face.alive()) return;
-    if (auto h = game::bone(Bone::LeftHand)) {
+    Every ready;
+};
+Watch watch;
+void placeFace(Watch& w, int who) {
+    if (!w.on || !w.face.alive()) return;
+    if (auto h = game::bone(Bone::LeftHand, who)) {
         // On the back of your wrist, reading towards your fingers
         Quat facing{-0.5f, -0.5f, 0.5f, 0.5f};
-        watch.face.setPose(*h * Pose{Vec3{0.0892f, 0.004f, 0} * game::monkeySize(), facing});
+        w.face.setPose(*h * Pose{Vec3{0.0892f, 0.004f, 0} * game::monkeySize(who), facing});
     }
 }
+void showWatch(Watch& w, int who, float fps, Vec3 eye) {
+    if (!w.body.show()) return;
+    w.body.place(Bone::LeftHand, {}, 1, eye, who);
+    if (!w.face.alive()) { w.face.destroy(); w.face = Object::text({0.046f, 0.030f}, {0.85f, 0.7f, 1}); w.ready.last = -100; }
+    if (!w.ready(0.25)) return;
+    std::time_t t = std::time(nullptr);
+    auto* clock = std::localtime(&t);
+    char words[64];
+    std::snprintf(words, sizeof words, "%02d:%02d\n%.0f FPS", clock->tm_hour, clock->tm_min, fps);
+    w.face.setText(words);
+}
+void drop(Watch& w) { w.on = false; w.body.clear(); w.face.destroy(); }
+
+// ---- Small things around you ----
+using Pair = std::array<Object, 2>;
+void clearPair(Pair& p) { for (auto& o : p) o.destroy(); }
+void ensure(Pair& pair, Shape shape, Vec3 size, Color c) {
+    for (auto& o : pair) if (!o.alive()) { o.destroy(); o = Object::shape(shape, size, c, false); }
+}
+template <class B> void showLimbs(Pair& limbs, B const& b, Color c) {
+    ensure(limbs, Shape::Ball, {0.1f, 0.1f, 0.1f}, c);
+    for (size_t i = 0; i < 2; i++) limbs[i].setPose({(i ? b.left : b.right).pos, {}}), limbs[i].setColor(c);
+}
+template <class B> void showPointers(Pair& dots, B const& b, Color c) {
+    ensure(dots, Shape::Ball, {0.02f, 0.02f, 0.02f}, c);
+    for (size_t i = 0; i < 2; i++) dots[i].setPose((i ? b.left : b.right) * Pose{menu::kFingertip, {}}), dots[i].setColor(c);
+}
+void showSpeed(Object& label, float speed, bool fast, Vec3 hand, Vec3 eye) {
+    if (!label.alive()) { label.destroy(); label = Object::text({0.2f, 0.04f}, {1, 1, 1}); }
+    char words[24];
+    std::snprintf(words, sizeof words, "%.1f m/s", speed);
+    label.setText(words);
+    label.setColor(fast ? Color{0, 1, 0} : Color{1, 1, 1});
+    Vec3 at = hand + kUp * 0.1f;
+    label.setPose({at, lookAlong(at - eye)});
+}
+void showVoice(Pair& disc, float loud, Vec3 head, menu::Theme const& colors) {
+    float size = loud * 16;
+    Vec3 normal;
+    auto floor = size > 0.05f ? game::raycast(head - kUp * 0.4f, {0, -1, 0}, 500, &normal) : std::nullopt;
+    if (!floor) return clearPair(disc);
+    ensure(disc, Shape::Column, {0.1f, 0.05f, 0.1f}, colors.on);
+    Quat flat = lookAlong(normal) * euler(90, 0, 0);
+    disc[0].setColor(colors.panelA), disc[1].setColor(colors.on);
+    disc[0].setSize({size, 0.05f, size}), disc[1].setSize({size + 0.05f, 0.025f, size + 0.05f});
+    for (auto& o : disc) o.setPose({*floor, flat});
+}
+
+// ---- Another menu user's ----
+struct Guest {
+    Visuals v;
+    Gym gym;
+    Muscles body;       // Workout Monkey
+    float shape = -1;
+    Watch watch;
+    Object speed;
+    Pair disc, limbs, dots;
+    Effects effects;
+    float fast = 0;     // how fast they go, from how their monkey moves
+    Vec3 before;
+    bool started = false;
+    void clear() {
+        drop(gym), drop(watch);
+        body.clear();
+        speed.destroy();
+        for (auto* p : {&disc, &limbs, &dots}) clearPair(*p);
+        effects.clear();
+    }
+};
+std::map<int, Guest> guests;
 
 // Runs right after the game bends everyone's arms, so nothing here lags behind them
 void posed() {
     drawMuscles();
-    placeFace();
+    placeFace(watch, game::kMe);
+    for (auto& [who, g] : guests) {
+        drawMuscles(g.gym, who);
+        if (g.v.has(Visuals::Workout)) g.body.draw(g.shape, g.gym.eye, who);
+        placeFace(g.watch, who);
+    }
 }
 
 // ---- Boxes in the map ----
@@ -430,11 +524,8 @@ std::array<Boxes, 3> boxes;
 template <game::ZoneKind K> void clearBoxes() { boxes[static_cast<size_t>(K)].clear(); }
 
 Object speedLabel;
-std::array<Object, 2> voiceDisc, limbs, dots;
-template <std::array<Object, 2>* Pair> void clearPair() { for (auto& o : *Pair) o.destroy(); }
-void ensure(std::array<Object, 2>& pair, Shape shape, Vec3 size, Color c) {
-    for (auto& o : pair) if (!o.alive()) { o.destroy(); o = Object::shape(shape, size, c, false); }
-}
+Pair voiceDisc, limbs, dots;
+template <Pair* P> void clearPair() { clearPair(*P); }
 
 enum { kBody = 100 };  // these change the same body, so only one at a time
 Mod toggle(char const* name, Need need, void (*tick)(Frame&), void (*off)(), void (*on)() = nullptr, int group = 0) {
@@ -467,50 +558,24 @@ Category visualCategory() {
             if (!game::whenPosed(posed)) drawMuscles();
         }, stopWorkout, [] { workout.on = true; }, kBody),
         toggle("No Limb Mode", Need::Hide, [](Frame& f) {
-            ensure(limbs, Shape::Ball, {0.1f, 0.1f, 0.1f}, game::monkeyColor());
-            for (size_t i = 0; i < 2; i++) limbs[i].setPose({(i ? f.left : f.right).pos, {}}), limbs[i].setColor(game::monkeyColor());
-        }, [] { game::hideMonkey(false); clearPair<&limbs>(); }, now<game::hideMonkey>, kBody),
+            showLimbs(limbs, f, game::monkeyColor());
+        }, [] { game::hideMonkey(false); clearPair<&limbs>(); }, [] { game::hideMonkey(true); }, kBody),
         toggle("Remove Cosmetics", Need::Cosmetics, every<game::hideCosmetics>, undo<game::hideCosmetics>, now<game::hideCosmetics>),
         toggle("Info Watch", Need::Body, [](Frame& f) {
-            static Every ready;
             now_ = f.time;
             static float fps = 72;
             fps += (1 / f.dt - fps) * 0.05f;
-            if (!watch.body.show()) return;
-            watch.body.place(Bone::LeftHand, {}, 1, f.head.pos);
-            if (!watch.face.alive()) { watch.face.destroy(); watch.face = Object::text({0.046f, 0.030f}, {0.85f, 0.7f, 1}); ready.last = -100; }
-            if (ready(0.25)) {
-                std::time_t t = std::time(nullptr);
-                auto* clock = std::localtime(&t);
-                char words[64];
-                std::snprintf(words, sizeof words, "%02d:%02d\n%.0f FPS", clock->tm_hour, clock->tm_min, fps);
-                watch.face.setText(words);
-            }
-            if (!game::whenPosed(posed)) placeFace();
-        }, [] { watch.on = false; watch.body.clear(); watch.face.destroy(); }, [] { watch.on = true; }),
+            showWatch(watch, game::kMe, fps, f.head.pos);
+            if (!game::whenPosed(posed)) placeFace(watch, game::kMe);
+        }, [] { drop(watch); }, [] { watch.on = true; }),
         toggle("Velocity Label", Need::Jump, [](Frame& f) {
-            if (!speedLabel.alive()) { speedLabel.destroy(); speedLabel = Object::text({0.2f, 0.04f}, {1, 1, 1}); }
-            char words[24];
-            std::snprintf(words, sizeof words, "%.1f m/s", length(f.vel));
-            speedLabel.setText(words);
-            speedLabel.setColor(length(f.vel) >= game::tune(game::Tune::MaxJumpSpeed) ? Color{0, 1, 0} : Color{1, 1, 1});
-            Vec3 at = f.right.pos + kUp * 0.1f;
-            speedLabel.setPose({at, lookAlong(at - f.head.pos)});
+            showSpeed(speedLabel, length(f.vel), length(f.vel) >= game::tune(game::Tune::MaxJumpSpeed), f.right.pos, f.head.pos);
         }, [] { speedLabel.destroy(); }),
         toggle("Audio Visualizer", Need::Voice, [](Frame& f) {
-            float size = game::voice() * 16;
-            Vec3 normal;
-            auto floor = game::raycast(f.head.pos - kUp * 0.4f, {0, -1, 0}, 500, &normal);
-            if (size <= 0.05f || !floor) { clearPair<&voiceDisc>(); return; }
-            ensure(voiceDisc, Shape::Column, {0.1f, 0.05f, 0.1f}, theme().on);
-            Quat flat = lookAlong(normal) * euler(90, 0, 0);
-            voiceDisc[0].setColor(theme().panelA), voiceDisc[1].setColor(theme().on);
-            voiceDisc[0].setSize({size, 0.05f, size}), voiceDisc[1].setSize({size + 0.05f, 0.025f, size + 0.05f});
-            for (auto& o : voiceDisc) o.setPose({*floor, flat});
+            showVoice(voiceDisc, game::voice(), f.head.pos, theme());
         }, clearPair<&voiceDisc>),
         toggle("Show Pointers", Need::None, [](Frame& f) {
-            ensure(dots, Shape::Ball, {0.02f, 0.02f, 0.02f}, theme().on);
-            for (size_t i = 0; i < 2; i++) dots[i].setPose((i ? f.left : f.right) * Pose{menu::kFingertip, {}}), dots[i].setColor(theme().on);
+            showPointers(dots, f, theme().on);
         }, clearPair<&dots>),
         toggle("Visualize Map Triggers", Need::MapZones, [](Frame& f) { now_ = f.time; boxes[0].draw(ZoneKind::Map, theme().on); }, clearBoxes<ZoneKind::Map>),
         toggle("Visualize Network Triggers", Need::MapZones, [](Frame& f) { now_ = f.time; boxes[1].draw(ZoneKind::Network, {1, 0, 0}); }, clearBoxes<ZoneKind::Network>),
@@ -523,4 +588,63 @@ Category visualCategory() {
             game::setSkyColor(menuSettings.rainbow ? rainbow(static_cast<float>(f.time) * 0.15f) : lerp(theme().panelA, theme().panelB, t));
         }, [] { game::setSkyColor(std::nullopt); }),
     }};
+}
+
+Visuals yourVisuals() {
+    Visuals v;
+    v.theme = menuSettings.theme;
+    if (gym.on) v.reps = gym.reps, v.held = gym.held, v.bell = gym.at;
+    if (workout.on) v.shape = workout.shown;
+    return v;
+}
+void showVisuals(int who, Visuals const& v, Body const& b, Vec3 eye, float dt, double now) {
+    now_ = now;
+    auto& g = guests[who];
+    auto const& colors = theme(v.theme);
+    auto before = std::exchange(g.v, v);
+    auto stopped = [&](int k) { return before.has(k) && !v.has(k); };
+    bool first = !std::exchange(g.started, true);
+    if (first) g.before = b.head.pos;
+    if (float step = length(b.head.pos - g.before); step < 3) g.fast += (step / dt - g.fast) * std::min(1.0f, 8 * dt);  // not a teleport
+    g.before = b.head.pos;
+
+    g.gym.eye = eye;
+    if (stopped(Visuals::Weight)) drop(g.gym);
+    if (v.has(Visuals::Weight)) {
+        auto& w = g.gym;
+        bool right = v.held == 1;
+        Pose hand = handPose(b, right, who);
+        Vec3 at = v.held >= 0 ? hand.pos + rotate(hand.rot, inPalm(right) * game::monkeySize(who)) : v.bell;
+        w.at = !w.on || v.held >= 0 || length(w.at - at) > 4 ? at : w.at + (at - w.at) * std::min(1.0f, 6 * dt);
+        if (w.on && v.reps > w.reps) burst(w, colors.on, now);
+        if (!w.on) w.grown = static_cast<float>(v.reps) / Gym::kMost;
+        w.on = true, w.reps = v.reps, w.held = v.held;
+        if (w.dumbbell.show()) showGym(w, who, right, hand.rot, eye, dt, now);
+    }
+    if (stopped(Visuals::Workout)) g.body.clear();
+    if (v.has(Visuals::Workout)) g.shape = before.has(Visuals::Workout) ? g.shape + (v.shape - g.shape) * std::min(1.0f, 1.5f * dt) : v.shape;
+
+    if (stopped(Visuals::NoLimbs)) game::hideMonkey(false, who), clearPair(g.limbs);
+    if (v.has(Visuals::NoLimbs)) game::hideMonkey(true, who), showLimbs(g.limbs, b, game::monkeyColor(who));
+    if (stopped(Visuals::Watch)) drop(g.watch);
+    if (v.has(Visuals::Watch)) g.watch.on = true, showWatch(g.watch, who, static_cast<float>(v.fps), eye);
+    if (stopped(Visuals::Velocity)) g.speed.destroy();
+    if (v.has(Visuals::Velocity)) showSpeed(g.speed, g.fast, g.fast >= 6.5f, b.right.pos, eye);
+    if (stopped(Visuals::Voice)) clearPair(g.disc);
+    if (v.has(Visuals::Voice)) showVoice(g.disc, game::voice(who), b.head.pos, colors);
+    if (stopped(Visuals::Pointers)) clearPair(g.dots);
+    if (v.has(Visuals::Pointers)) showPointers(g.dots, b, colors.on);
+    for (int k = 0; k < Effects::kCount; k++) {
+        if (stopped(Visuals::kCount + k)) g.effects.stop(static_cast<Effects::Kind>(k));
+        if (v.has(Visuals::kCount + k)) g.effects.tick(static_cast<Effects::Kind>(k), b, v.on & Visuals::kRainbowTrails);
+    }
+    g.effects.expire();
+    if (!game::whenPosed(posed)) posed();
+}
+void forgetVisuals(int who) {
+    auto at = guests.find(who);
+    if (at == guests.end()) return;
+    if (at->second.v.has(Visuals::NoLimbs)) game::hideMonkey(false, who);
+    at->second.clear();
+    guests.erase(at);
 }

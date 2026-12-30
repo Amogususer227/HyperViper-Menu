@@ -22,7 +22,9 @@
 #include "log.hpp"
 #include "menu_state.hpp"
 #include "mods.hpp"
+#include "others.hpp"
 #include "rig.hpp"
+#include "rounded.hpp"
 #include "sound.hpp"
 #ifdef HV_STEAM
 #include "steam.hpp"
@@ -170,59 +172,6 @@ std::string styled(std::string text) {
     if (s.strike) text = "<s>" + text + "</s>";
     return text;
 }
-
-// A box with rounded corners, made of cubes and flat columns. With slices, its color can change from top to bottom.
-class Rounded {
-public:
-    bool alive() const { return !parts_.empty() && parts_[0].object.alive(); }
-
-    void build(menu::Box const& box, float radius, int slices = 0) {
-        destroy();
-        at_ = box.pos;
-        Vec3 s = box.size;
-        float r = std::min({radius, s.y / 2, s.z / 2}), y = s.y - 2 * r, z = s.z - 2 * r;
-        auto cube = [this](Vec3 offset, Vec3 size, float level) {
-            if (size.y > 1e-5f && size.z > 1e-5f)
-                parts_.push_back({Object::shape(Shape::Cube, size, {}, false), offset, size, {}, level});
-        };
-        if (slices) {
-            cube({0, 0, (z + r) / 2}, {s.x, y, r}, 0);
-            cube({0, 0, -(z + r) / 2}, {s.x, y, r}, 1);
-            float h = z / static_cast<float>(slices);
-            for (int i = 0; i < slices; i++) {
-                float n = static_cast<float>(i) + 0.5f;
-                cube({0, 0, z / 2 - h * n}, {s.x, s.y, h}, n / static_cast<float>(slices));
-            }
-        } else {
-            cube({}, {s.x, y, s.z}, 0);
-            cube({}, {s.x, s.y, z}, 0);
-        }
-        // Slightly thinner, so they don't flicker where they overlap a slice of another color
-        Vec3 corner{2 * r, s.x / 2 - 0.0002f, 2 * r};
-        constexpr Quat kFlat{0, 0, -menu::kHalf, menu::kHalf};  // a column stands along y, and these face out along x
-        for (float side : {-1.0f, 1.0f})
-            for (float end : {-1.0f, 1.0f}) {
-                if ((side > 0 && y < 1e-5f) || (end > 0 && z < 1e-5f)) continue;  // already there
-                parts_.push_back({Object::shape(Shape::Column, corner, {}, false), {0, side * y / 2, end * z / 2}, corner, kFlat,
-                                  end > 0 ? 0.0f : 1.0f});
-            }
-    }
-    void destroy() { for (auto& p : parts_) p.object.destroy(); parts_.clear(); }
-    void setVisible(bool on) { for (auto& p : parts_) p.object.setVisible(on); }
-    void setColor(Color c) { for (auto& p : parts_) p.object.setColor(c); }
-    template <class F> void setColors(F colorAt) { for (auto& p : parts_) p.object.setColor(colorAt(p.level)); }  // 0 = top, 1 = bottom
-    void place(Pose hand, float scale, bool resize, float sink = 0) {
-        for (auto& p : parts_) {
-            if (resize) p.object.setSize(p.size * scale);
-            p.object.setPose(hand * Pose{(at_ + p.offset - Vec3{sink, 0, 0}) * scale, p.rot});
-        }
-    }
-
-private:
-    struct Part { Object object; Vec3 offset, size; Quat rot; float level; };
-    std::vector<Part> parts_;
-    Vec3 at_;
-};
 
 // The panel fades back and forth, about every 3 seconds, and the fade flows down it. 0 = top, 1 = bottom.
 Color panelColor(double now, float level) {
@@ -433,27 +382,13 @@ private:
     struct Row { Rounded box; Object text; Color color; bool shown = true; };
     static size_t idx(int i) { return static_cast<size_t>(i); }
 
-    // The text of the mod's page. Lines are split here, so every page has letters of the same size.
+    // The text of the mod's page
     void writeAbout(menu::Theme const& theme) {
         card_.setVisible(::about != nullptr);
         std::string text;
         int lines = 0;
         if (::about) {
-            auto words = aboutMod(*::about);
-            Color c = lerp(theme.on, theme.text, 0.45f);
-            char heading[24];
-            auto byte = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255); };
-            std::snprintf(heading, sizeof heading, "<color=#%02X%02X%02X>", byte(c.r), byte(c.g), byte(c.b));
-            auto add = [&](std::string const& part, char const* before = "", char const* after = "") {
-                // A line is 1.15 letters high. A little is left over, so the game never has to shrink it.
-                for (auto& l : wrapped(part, menu::kAboutWidth / (menu::kAboutLine / 1.15f) * 0.95f, menuSettings.upper || menuSettings.smallCaps))
-                    text += (lines++ ? "\n" : "") + (before + l) + after;
-            };
-            add("What it does", heading, "</color>");
-            add(words.what);
-            add("");
-            add("How to use it", heading, "</color>");
-            add(words.how);
+            text = aboutPage(*::about, lerp(theme.on, theme.text, 0.45f), menuSettings.upper || menuSettings.smallCaps, lines);
             text = styled(text);
         }
         if (text != aboutShown_) {
@@ -591,10 +526,15 @@ void enterCode(Frame const& f) {
     query.clear();
 }
 
+// The last thing you did, for the other menu users in your lobby
+struct { int button = -1, count = 0; MenuNote::Item mod; } lastPress;
+void remember(int button) { lastPress.button = button, lastPress.count = (lastPress.count + 1) % 10; }
+
 // Every mod is switched from here, so none can be while the lobby doesn't allow it.
 bool pressMod(Mod& mod, Frame& f) {
     if (!unlocked(mod)) return false;
     press(mod, f);
+    lastPress.mod = itemOf(mod);
     if (bot::wantsCode()) askForCode(f);
     return true;
 }
@@ -616,6 +556,7 @@ void onKey(int key, bool left, Frame& f) {
     else if (id == menu::kEnter) {
         auto found = foundMods();
         if (found.empty() || !pressMod(*found[0], f)) return;
+        remember(firstRow());
     } else if (id == menu::kClose) search(false, f);
     else typeKey(id);
     if (id != menu::kEnter) foundPage = 0;
@@ -648,6 +589,7 @@ void onButton(int button, bool left, Frame& f) {
         }
     }
     feedback(left);
+    remember(button);
     view.flash(button, f.time);
     view.dirty = keyboard.dirty = true;
 }
@@ -711,6 +653,23 @@ public:
         obey(did, mods, view.asking, menuSettings.rightHand, f);
     }
 
+    // What others see: the part of the list where you last pressed something, in a menu like the one in your hand
+    void note(Frame const& f, MenuNote& n) {
+        Pose p = at(f);
+        Vec3 d = forward(p.rot);
+        n.where = MenuNote::Window, n.at = p.pos, n.yaw = std::atan2(d.x, d.z), n.pitch = -std::asin(std::clamp(d.y, -1.0f, 1.0f));
+        noteList(n);
+    }
+    void noteList(MenuNote& n) {
+        n.searching = !coding && tab_ > static_cast<int>(categories().size());
+        auto mods = coding ? std::vector<Mod*>{} : n.searching ? foundMods() : tabMods();
+        int first = n.searching ? 1 : 0, rows = menu::kRows - first, count = static_cast<int>(mods.size());
+        n.page = std::min(top_, std::max(0, count - 1)) / rows, n.pages = menu::Navigator::pages(count, rows);
+        n.title.code = codeOf(coding ? kCodePage : n.searching ? kSearchPage : tab_ == kEnabledTab ? kEnabledList : tabName(categories()[static_cast<size_t>(categoryAt(tab_) - 1)].name));
+        n.title.value = tab_ == kEnabledTab ? count : 0;
+        for (int i = 0; i < rows && n.page * rows + i < count; i++) n.rows[static_cast<size_t>(i + first)] = itemOf(*mods[static_cast<size_t>(n.page * rows + i)]);
+    }
+
     // The same window flat on the screen, for a mouse and a keyboard
 #ifdef HV_STEAM
     void onScreenFrame(Frame& f) {
@@ -735,6 +694,7 @@ private:
     void obey(imgui_menu::Clicked const& did, std::vector<Mod*> const& mods, bool reading, bool left, Frame& f) {
         if (did.tab >= 0) {
             tab_ = did.tab;
+            top_ = 0;
             about = nullptr;
             coding = false;
             query.clear();
@@ -756,6 +716,8 @@ private:
             auto* mod = mods[static_cast<size_t>(did.row)];
             if (reading && !about) about = mod;
             else if (!pressMod(*mod, f)) return;
+            top_ = did.row / menu::kRows * menu::kRows;
+            remember(about ? menu::kRows - 1 : did.row % menu::kRows);
             feedback(left);
         }
     }
@@ -815,6 +777,14 @@ private:
         return p;
     }
 
+    std::vector<Mod*> tabMods() {
+        auto inHand = nav;  // the menu in your hand stays where it was
+        nav.category = categoryAt(tab_);
+        auto mods = openMods();
+        nav = inHand;
+        return mods;
+    }
+
     imgui_menu::View describe(Frame const& f, std::vector<Mod*>& mods) {
         imgui_menu::View v;
         for (int i = 0; i <= static_cast<int>(categories().size()); i++) v.tabs.push_back(mainRow(i));
@@ -832,12 +802,7 @@ private:
             mods = {about};
             v.searching = false;  // no keyboard on this page
         } else if (v.searching) mods = foundMods();
-        else {
-            auto inHand = nav;  // the menu in your hand stays where it was
-            nav.category = categoryAt(tab_);
-            mods = openMods();
-            nav = inHand;
-        }
+        else mods = tabMods();
         for (auto* m : mods) {
             imgui_menu::Row r;
             r.kind = m->kind == Mod::Toggle ? r.Toggle : m->kind == Mod::Action ? r.Action : r.Choice;
@@ -873,11 +838,49 @@ private:
     Pose place_, inHand_;  // measured from the player, and from the hand that moves it
     bool open_ = false, failed_ = false, dragging_ = false, waitTrigger_ = false, waitGrip_ = false;
     bool asked_ = false, wasDown_ = false;  // for A, at the last drawing
-    int tab_ = 1;
+    int tab_ = 1, top_ = 0;
     double drawn_ = -1, statusAt_ = -100;
     Lobby shownLobby_ = Lobby::Unknown;
     std::string status_;
 } window;
+
+MenuNote yourMenu(Frame const& f) {
+    MenuNote n;
+    if (!menuOpen) return n;
+    n.where = MenuNote::Hand;
+    n.size = menuSettings.size, n.rightHand = menuSettings.rightHand, n.flip = menuSettings.flip;
+    n.rainbow = menuSettings.rainbow, n.outline = menuSettings.outline;
+    n.pressed = lastPress.button, n.presses = lastPress.count, n.did = lastPress.mod;
+    if (window.isOpen()) window.note(f, n);
+    else if (onScreen) window.noteList(n);  // as if it was in your hand
+    else {
+        if (searching) {
+            Quat turn = menu::floatingMenu(spot).rot * inverse(menu::kFacing);
+            n.where = MenuNote::Floating, n.at = menu::floatingMenu(spot).pos, n.yaw = yawOf(turn);
+        }
+        n.searching = searching && !coding;
+        bool main = onMain();
+        auto mods = main ? std::vector<Mod*>{} : openMods();
+        int count = itemCount();
+        n.page = openPage(), n.pages = menu::Navigator::pages(count, rowsShown());
+        n.title.code = codeOf(coding ? kCodePage : searching ? kSearchPage : main ? kMainMenu : nav.category == kEnabledTab ? kEnabledList : tabName(openCategory().name));
+        n.title.value = count;
+        for (int i = firstRow(); i < menu::kRows && itemAt(i) < count; i++) {
+            int item = itemAt(i);
+            auto& row = n.rows[static_cast<size_t>(i)];
+            if (!main) row = itemOf(*mods[static_cast<size_t>(item)]);
+            else if (item == kEnabledTab) row = {codeOf(kEnabledList), static_cast<int>(enabledMods().size())};
+            else row = {codeOf(tabName(mainRow(item))), 0};
+        }
+    }
+    if (about) {
+        n.reading = true;
+        n.title = itemOf(*about);
+        n.rows = {};
+        n.rows.back() = n.title;
+    }
+    return n;
+}
 
 void updateMenu(Frame& f) {
     asking = f.in.a || (menuSettings.rightHand && f.in.x);
@@ -1020,6 +1023,8 @@ void modFrame(double now) {
         lobby = current;
         view.dirty = true;
     }
+    bool together = lobby == Lobby::Private || lobby == Lobby::Modded;
+    if (!together) leaveOthers(now, lobby != Lobby::NotInRoom);
     if (active && !modsAllowed(lobby)) {
         active = false;
         pauseMods();
@@ -1044,6 +1049,7 @@ void modFrame(double now) {
     micFrame(f);
     if (!active) return;
     tickMods(f);
+    if (together) othersFrame(f, yourMenu);
     if (game::has(game::Need::Move)) {
         bool moved = length(f.pos - pos) > 0;
         if (moved) game::setPosition(f.pos);

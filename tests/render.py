@@ -17,6 +17,10 @@ for path in sys.argv[1:]:
         col = tuple(int(255 * float(v)) for v in r[7:10])
         cx, cy = W / 2 - y * S, (top - z) * S
         if r[0] != "text":
+            if r[0] == "cube" and abs(b - 0.0026) < 1e-5 and abs(c - 0.0085) < 1e-5:  # the magnifying glass's handle, turned 45 degrees
+                w, h = b * S / 2, c * S / 2
+                d.polygon([(cx + (i + j) * 0.70711, cy + (j - i) * 0.70711) for i, j in ((-w, -h), (w, -h), (w, h), (-w, h))], fill=col)
+                continue
             shape = d.rectangle if r[0] == "cube" else d.ellipse
             shape([cx - b * S / 2, cy - c * S / 2, cx + b * S / 2, cy + c * S / 2], fill=col)
         else:

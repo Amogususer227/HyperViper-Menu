@@ -62,6 +62,10 @@ can't update launchers you already gave out.
 - **Sound** plays the game's own sounds. Only you hear them.
 - **Microphone** stays muted when you want it to.
 - **Return** goes back to the categories. **Disconnect** leaves the lobby.
+- **Other HyperViper users** in the same private or modded lobby see your visual mods, effects and open menu, with its page
+  and what you press, and you see theirs. What you type in the search and your bot code are never shared. The note this
+  uses is part of your player in that lobby, so other modders there could find it. It is never sent in a normal public
+  lobby. **Hide From Menu Users** in Menu Settings switches off sharing yours.
 - The button a mod uses is in its name: A, B, X, LT/RT (triggers), LG/RG (grips), LS/RS (sticks).
 
 What you switch on is saved in the game's own folder

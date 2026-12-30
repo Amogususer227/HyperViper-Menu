@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <set>
 
 #include "bot.hpp"
@@ -17,6 +18,7 @@
 #include "mod.hpp"
 #include "models.hpp"
 #include "mods.hpp"
+#include "others.hpp"
 #include "vtable.hpp"
 #ifdef HV_STEAM
 #include "steam.hpp"
@@ -31,7 +33,7 @@ constexpr int kExtra = 0;
 #define CHECK(x) ((x) ? void() : (failures++, void(std::printf("FAILED line %d: %s\n", __LINE__, #x))))
 
 // ---- Simulated game ----
-struct Il2CppObject { bool alive = true, visible = true, isText = false, isModel = false; game::PanelMesh mesh; game::Picture const* picture = nullptr; game::Bone on = game::Bone::World; game::Shape shape = game::Shape::Cube; Pose pose; Vec3 size; Color color; std::string text; };
+struct Il2CppObject { bool alive = true, visible = true, isText = false, isModel = false; game::PanelMesh mesh; game::Picture const* picture = nullptr; game::Bone on = game::Bone::World; int whose = 0; game::Shape shape = game::Shape::Cube; Pose pose; Vec3 size; Color color; std::string text; };
 static std::set<Il2CppObject*> live;
 namespace il2cpp {
 Ref::Ref(Il2CppObject* o) : handle_(reinterpret_cast<uintptr_t>(o)) {}
@@ -81,6 +83,12 @@ Pose bones[]{{{0, 1.6f, 0}, {}},
     {{0.2714f, 0.8061f, 0.0836f}, {0.0247f, -0.1005f, -0.9659f, 0.2374f}}};
 bool boned = true, snow = false, leavesHidden = false, quiet = false, bare = false, monkeyHidden = false, skyPainted = false, follows = true;
 float voice = 0.05f;
+// The other players in the lobby, and the note you share with them
+struct Player { std::string note; game::Body body; std::array<Pose, 7> bones; float voice = 0; bool bodyHidden = false; };
+std::map<int, Player> players;
+std::string note;
+int sent = 0;           // messages to the game's server
+bool stuck = false;     // it doesn't take the note away
 void (*posed)() = nullptr;
 }  // namespace sim
 
@@ -90,17 +98,31 @@ void hideLeaves(bool on) { sim::leavesHidden = on; sim::changes++; }
 void setAmbience(bool on) { sim::quiet = !on; sim::changes++; }
 void hideCosmetics(bool on) { sim::bare = on; sim::changes++; }
 void setSkyColor(std::optional<Color> c) { sim::skyPainted = c.has_value(); sim::changes++; }
-void hideMonkey(bool on) { sim::monkeyHidden = on; sim::changes++; }
-float voice() { return sim::voice; }
-Color monkeyColor() { return {0.75f, 0.42f, 0.25f, 1}; }
+void hideMonkey(bool on, int who) {
+    if (who == kMe) sim::monkeyHidden = on, sim::changes++;
+    else if (sim::players.contains(who)) sim::players[who].bodyHidden = on;
+}
+float voice(int who) { return who == kMe ? sim::voice : sim::players.at(who).voice; }
+void shareNote(std::string const& note) { if (sim::lobby.inRoom == true) sim::sent++; if (!sim::stuck) sim::note = note; }
+std::string sharedNote() { return sim::note; }
+std::optional<Body> body(int who) { return sim::players.contains(who) ? std::optional(sim::players[who].body) : std::nullopt; }
+std::vector<Note> notes() {
+    std::vector<Note> all;
+    for (auto& [who, p] : sim::players) if (!p.note.empty()) all.push_back({who, p.note});
+    return all;
+}
+Color monkeyColor(int who) { if (who != kMe) return {0.1f, 0.9f, 0.2f, 1}; return {0.75f, 0.42f, 0.25f, 1}; }
 std::string nickname() { return "MONKE"; }
 float worldGravity() { return -9.81f; }
 float timeScale() { return sim::timeScale; }
 int ping() { return 42; }
 std::vector<Zone> zones(ZoneKind) { return {{{{1, 1, 5}, {}}, {2, 2, 1}}, {{{-4, 1, 5}, {}}, {1, 3, 1}}}; }
 bool whenPosed(void (*posed)()) { sim::posed = posed; return sim::follows; }
-std::optional<Pose> bone(Bone b) { return sim::boned && b != Bone::World ? std::optional(sim::bones[int(b) - 1]) : std::nullopt; }
-float monkeySize() { return 1; }
+std::optional<Pose> bone(Bone b, int who) {
+    if (who != kMe) return sim::players.contains(who) && b != Bone::World ? std::optional(sim::players[who].bones[size_t(b) - 1]) : std::nullopt;
+    return sim::boned && b != Bone::World ? std::optional(sim::bones[int(b) - 1]) : std::nullopt;
+}
+float monkeySize(int) { return 1; }
 bool has(Need n) { return !sim::missing.contains(n); }
 LobbyInfo lobbyInfo() { return sim::lobby; }
 std::string roomName() { return "MYROOM7"; }
@@ -211,7 +233,7 @@ void Model::destroy() { if (alive()) { object_.get()->alive = false; live.erase(
 void Model::setMesh(PanelMesh const& m) { object_.get()->mesh = m; }
 void Model::setPoints(std::vector<Vec3> const& at) { CHECK(at.size() == object_.get()->mesh.at.size()); object_.get()->mesh.at = at; }
 void Model::setUv(std::vector<Vec2> const& uv) { CHECK(uv.size() == object_.get()->mesh.at.size()); object_.get()->mesh.uv = uv; }
-bool Model::attach(Bone b) { if (b != Bone::World && !bone(b)) return false; object_.get()->on = b; return true; }
+bool Model::attach(Bone b, int who) { if (b != Bone::World && !bone(b, who)) return false; object_.get()->on = b, object_.get()->whose = who; return true; }
 void Model::setPose(Pose p, Vec3 size) { object_.get()->pose = p, object_.get()->size = size; }
 void Model::setColor(Color c) { object_.get()->color = c; }
 bool Panel::create(unsigned char const* pixels, int w, int h) {
@@ -412,7 +434,7 @@ static void testEveryMod() {
     CHECK(dead == 0);
     CHECK(restored());
     std::printf("%zu categories, %zu mods and settings\n", all.size(), total);
-    CHECK(total == 431 + kExtra);  // README.md says how many
+    CHECK(total == 432 + kExtra);  // README.md says how many
 }
 
 static void enableAll() {
@@ -2811,6 +2833,215 @@ static void testBot() {
     clean();
 }
 
+// Someone else with the menu. They do and have on exactly what your own note says.
+static sim::Player& someone(int who, Vec3 at) {
+    auto& p = sim::players[who];
+    p.note = sim::note;
+    p.body = {{at + Vec3{0, 1.7f, 0}, {}}, {at + Vec3{-0.3f, 1.4f, 0.4f}, {}}, {at + Vec3{0.3f, 1.4f, 0.4f}, {}}};
+    for (size_t i = 0; i < 7; i++) p.bones[i] = {sim::bones[i].pos + at, sim::bones[i].rot};
+    return p;
+}
+static size_t near(Vec3 at, float far = 1.5f) {
+    size_t n = 0;
+    for (auto* o : live) n += o->visible && length(o->pose.pos - (at + Vec3{0, 1.4f, 0})) < far;
+    return n;
+}
+static bool says(Vec3 at, std::string const& text) {
+    for (auto* o : live) if (o->isText && o->visible && o->text == text && length(o->pose.pos - (at + Vec3{0, 1.4f, 0})) < 1.5f) return true;
+    return false;
+}
+static void testOthers() {
+    // Every name has its own number
+    std::set<unsigned> codes{codeOf(kMainMenu), codeOf(kEnabledList), codeOf(kSearchPage), codeOf(kCodePage)};
+    size_t names = 4;
+    for (auto& c : categories()) {
+        names++, codes.insert(codeOf(tabName(c.name)));
+        for (auto& m : c.mods) names++, codes.insert(codeOf(m.name));
+    }
+    CHECK(codes.size() == names);
+    for (auto* n : Visuals::kNames) CHECK(modNamed(n).name == n);
+    for (auto* n : Effects::kNames) CHECK(modNamed(n).name == n);
+
+    // What you write is what they read
+    Visuals v{.on = 0x80001235u, .theme = 1, .reps = 4, .held = -1, .bell = {12.35f, -3.1f, 700}, .shape = -0.5f, .fps = 90}, v2;
+    MenuNote m, m2;
+    m.where = MenuNote::Floating, m.size = 2, m.rightHand = m.reading = m.outline = true, m.at = {-8, 2.05f, 3}, m.yaw = 1.5708f, m.pitch = -0.17453f;
+    m.page = 3, m.pages = 9, m.title = {codeOf("Fly [A]"), 1}, m.rows[2] = {codeOf("Menu Size"), 30}, m.pressed = 4, m.presses = 7;
+    auto text = writeNote(v, m);
+    CHECK(text.size() < 200 && readNote(text, v2, m2));
+    CHECK(writeNote(v2, m2) == text && v2.on == v.on && length(v2.bell - v.bell) < 0.05f && m2.rows[2].value == 30 && m2.reading && !m2.flip && length(m2.at - m.at) < 0.05f);
+    // Anything else isn't shown, and can't break anything
+    for (size_t i = 0; i < text.size(); i++) {
+        CHECK(i == text.find(';', 2) || i + 1 == text.find(';', 2) || !readNote(text.substr(0, i), v2, m2));  // without a menu is fine
+        for (char c : {'9', '-', ';', ',', 'z', '\0', '\xff', ' '}) {
+            auto bad = text;
+            bad[i] = c;
+            if (!readNote(bad, v2, m2)) continue;
+            CHECK(v2.theme >= 0 && v2.theme < int(menu::kThemes.size()) && m2.size >= 0 && m2.size < int(menu::kScales.size()) && m2.pressed < menu::kButtonCount && v2.held <= 1 && v2.reps <= 5);
+        }
+    }
+    for (auto* bad : {"", "1", "1;", "hello", "2;0,0,0,-1,0,0,0,0,72", "1;0,0,0,-1,0,0,0,0,72;", "1;0,99999999999,0,-1,0,0,0,0,72"}) CHECK(!readNote(bad, v2, m2));
+    CHECK(!readNote(text + "0", v2, m2) && !readNote(std::string(5000, '1'), v2, m2));
+
+    clean();
+    menuSettings = {};
+    auto seconds = [](double s) { frames(int(s * 72)); };
+    sim::players.clear();
+    sim::lobby = {true, true, "forest;DEFAULT;Infection;;"};
+    sim::in = {};
+    sim::head = {{0, 1.7f, 0}, {}};
+    seconds(3);
+    size_t before = live.size();
+    int sent = sim::sent;
+    seconds(5);
+    CHECK(sim::note.empty() && sim::sent == sent);  // nothing on, nothing to say
+
+    // The menu: page, rows and what is pressed
+    Vec3 there{0, 0, 3};
+    sim::left = {{-0.3f, 1.7f, 0.4f}, {}};
+    touch(1), touch(0), touch(menu::kNext);
+    seconds(0.5);
+    std::string row = rowText(0), title = categories()[0].name;
+    auto& friendly = someone(7, there);
+    seconds(0.5);
+    std::vector<std::string> mine;
+    for (int i = 0; i < menu::kRows; i++) mine.push_back(rowText(i));
+    CHECK(!row.empty() && says(there, "Page 2 of " + std::to_string(menu::Navigator::pages(int(categories()[0].mods.size()), menu::kRows))));
+    for (auto& r : mine) CHECK(says(there, r));
+    for (auto* b : {"<", ">", "Disconnect", "Return"}) CHECK(says(there, b));
+    CHECK(near(there) > 30);
+    // The menu is on their hand and turns with it
+    auto titleAt = [&] { for (auto* o : live) if (o->isText && o->text == mine[0] && length(o->pose.pos - friendly.body.left.pos) < 0.5f) return o->pose.pos; return Vec3{}; };
+    Vec3 was = titleAt();
+    friendly.body.left.pos = friendly.body.left.pos + Vec3{0, 0.2f, 0};
+    frames(1);
+    CHECK(length(titleAt() - was - Vec3{0, 0.2f, 0}) < 1e-3f);
+    // They press something
+    touch(0);
+    seconds(0.4);
+    friendly.note = sim::note;
+    seconds(0.4);
+    bool told = false;
+    for (auto* start : {"Turned on ", "Turned off ", "Used ", "Set "}) for (auto* o : live) told = told || (o->isText && o->text.starts_with(start));
+    CHECK(told);
+    seconds(5);
+    CHECK(says(there, "Page 2 of " + std::to_string(menu::Navigator::pages(int(categories()[0].mods.size()), menu::kRows))));
+    CHECK(sim::note.find("Fly") == std::string::npos);
+    {   // for tests/render.py: their menu as they see it
+        auto keep = std::exchange(sim::left, friendly.body.left);
+        auto all = live;
+        std::erase_if(live, [&](auto* o) { return length(o->pose.pos - friendly.body.left.pos) > 0.6f; });
+        dump("menu-other.tsv");
+        live = all, sim::left = keep;
+    }
+    // Too far away to read, so it isn't made. It comes back when they do.
+    auto was2 = friendly.body;
+    friendly.body.head.pos.z += 30;
+    frames(2);
+    CHECK(!says(there, mine[1]));
+    friendly.body = was2;
+    frames(2);
+    CHECK(says(there, mine[1]));
+    // Words that they search for, and the code of a bot, stay with them
+    sim::players.clear();
+    seconds(0.5);
+    sim::in = {};
+    frames(5);
+    clean();
+    for (auto& c : categories()) for (auto& mod : c.mods) if (mod.enabled) click(mod.name.c_str());
+    seconds(1);
+    CHECK(sim::note.empty());
+
+    // Every visual mod, on someone else's monkey
+    menuSettings = {};
+    for (auto const* all : {"Visual", "Effects"})
+        for (auto& c : categories()) {
+            if (c.name != all) continue;
+            for (auto& mod : c.mods) {
+                bool shared = std::find(Visuals::kNames.begin(), Visuals::kNames.end(), mod.name) != Visuals::kNames.end() ||
+                              std::find(Effects::kNames.begin(), Effects::kNames.end(), mod.name) != Effects::kNames.end();
+                click(mod.name.c_str());
+                seconds(0.6);
+                std::string note = sim::note;
+                CHECK(note.empty() == !shared);
+                if (shared) {
+                    click(mod.name.c_str());  // now only they have it
+                    seconds(4);
+                    CHECK(sim::note.empty());
+                    size_t none = live.size();
+                    auto& p = someone(7, there);
+                    p.note = note, p.voice = 0.3f;
+                    for (int i = 0; i < 150; i++) {
+                        for (auto* pose : {&p.body.head, &p.body.left, &p.body.right}) pose->pos.x += 0.02f * (i < 75 ? 1.0f : -1.0f);
+                        frames(1);
+                    }
+                    bool body = false;
+                    for (auto* o : live) body = body || o->whose == 7;
+                    bool seen = live.size() > none || body || p.bodyHidden;
+                    if (!seen) std::printf("not seen on others: %s\n", mod.name.c_str());
+                    CHECK(seen && !sim::monkeyHidden);
+                    p.note.clear();  // they switch it off
+                    seconds(0.5);
+                    CHECK(!p.bodyHidden);
+                    sim::players.clear();
+                    seconds(12);
+                    if (live.size() != none) std::printf("left behind: %s\n", mod.name.c_str());
+                    CHECK(live.size() == none);
+                } else click(mod.name.c_str());
+            }
+        }
+
+    // It isn't sent more than four times a second, however fast things change
+    click("Weight Monkey"), click("Workout Monkey"), click("Info Watch");
+    sent = sim::sent;
+    for (int i = 0; i < 40; i++) { click("Show Pointers"); frames(18); }
+    CHECK(sim::sent - sent <= 42 && sim::sent > sent);
+    sent = sim::sent;
+    seconds(10);
+    CHECK(sim::sent - sent < 12);  // the shape and the frame rate can still change
+
+    // Three others at once, then one leaves
+    for (int i = 0; i < 3; i++) someone(3 + i, {float(i) * 3 - 3, 0, 4});
+    seconds(1);
+    CHECK(near({-3, 0, 4}) > 0 && near({3, 0, 4}) > 0);
+    sim::players.erase(3);
+    seconds(0.5);
+    CHECK(near({-3, 0, 4}) == 0 && near({3, 0, 4}) > 0);
+
+    // Hidden: they can't see yours, and you still see theirs
+    click("Hide From Menu Users");
+    seconds(1.5);
+    CHECK(sim::note.empty() && near({3, 0, 4}) > 0);
+    click("Hide From Menu Users");
+    seconds(1);
+    CHECK(!sim::note.empty());
+
+    // In a public lobby nothing is sent or shown, and the note goes away even if the first tries fail
+    sim::stuck = true;
+    sim::lobby = {true, false, "forest;DEFAULT;Infection;;"};
+    seconds(0.5);
+    CHECK(near({3, 0, 4}) == 0);
+    sim::stuck = false;
+    seconds(1.5);
+    sent = sim::sent;
+    CHECK(sim::note.empty());
+    seconds(5);
+    CHECK(sim::sent == sent && sim::note.empty());
+    // The same when you leave a private one for no lobby at all
+    sim::lobby = {true, true, "forest;DEFAULT;Infection;;"};
+    seconds(1);
+    CHECK(!sim::note.empty());
+    sim::lobby = {false, {}, {}};
+    seconds(0.2);
+    CHECK(sim::note.empty() && near({3, 0, 4}) == 0);
+    sim::lobby = {true, true, "forest;DEFAULT;Infection;;"};
+    sim::players.clear();
+    click("Weight Monkey"), click("Workout Monkey"), click("Info Watch");
+    clean();
+    seconds(3);
+    CHECK(live.size() <= before);
+}
+
 int main() {
     testLobby();
     testLayout();
@@ -2837,6 +3068,7 @@ int main() {
     testAbout();
     testMenuSettings();
     testLegs();
+    testOthers();
     testBot();
 #ifdef HV_STEAM
     testDesktop();

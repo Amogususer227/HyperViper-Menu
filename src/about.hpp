@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "math.hpp"
+
 struct Mod;
 
 struct About { std::string what, how; };
@@ -12,3 +14,5 @@ size_t aboutCount();  // how many are written, so a test can find ones left over
 
 // Splits text into lines no wider than `width`, measured in letter heights of the game's font.
 std::vector<std::string> wrapped(std::string const& text, float width, bool capitals);
+// The whole page in the menu in your hand. Lines are split here, so every page has letters of the same size.
+std::string aboutPage(Mod const& mod, Color heading, bool capitals, int& lines);

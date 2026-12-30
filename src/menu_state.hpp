@@ -84,8 +84,8 @@ inline constexpr double kKeyCooldown = 0.1;  // shorter than for buttons, for ty
 // Where the two float, worked out from where your head was: the menu upright, the keyboard below it and tilted up.
 struct Spot { Vec3 head; float yaw = 0; };
 inline constexpr float kFollow = 0.8f;  // they come along when you get this far away
+inline constexpr Quat kFacing{-0.5f, 0.5f, 0.5f, 0.5f};  // turns menu space so that it faces you
 inline Pose floating(Spot s, float ahead, float down, float tilt) {
-    constexpr Quat kFacing{-0.5f, 0.5f, 0.5f, 0.5f};  // turns menu space so that it faces you
     Quat turn = yaw(s.yaw);
     return {s.head + rotate(turn, {0, -down, ahead}), turn * euler(tilt, 0, 0) * kFacing};
 }

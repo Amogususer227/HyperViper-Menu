@@ -46,7 +46,7 @@ M playerSlip, bodySetCollisions;
 F realTimeField, frozenField, layersField, leftTriggerField, rightTriggerField, leftStickField, rightStickField,
     skyInstance, lightInstance, lightField;
 M rigPost;
-F localRig, rigTeleportField, mapTarget, mapTwist, rigCreator;
+F localRig, rigTeleportField, mapTarget, mapTwist, mapShift, rigCreator;
 M playerActor;
 std::array<F, 3> rigParts;  // head, left, right
 C rigClass;
@@ -69,6 +69,10 @@ std::array<F, 7> boneFields;
 F rigColor, cosmeticsField, rigCamera, rigBodyRenderer, voiceField, ambienceSources;
 C bendClass, voiceClass, ambienceClass;
 bool monkeyHidden = false;
+// For other menu users
+M photonMe, photonRoom, roomPlayer, playerNotes, playerSetNotes, tableCtor, tableGet, tableSet;
+C tableClass;
+constexpr auto kNote = "HyperViper";
 M getCosmetics, photonName, photonPing, physicsGravity, timeGetScale;
 C windClass;
 
@@ -327,6 +331,7 @@ bool init() {
     rigParts = {findField(rigClass, "head"), findField(rigClass, "leftHand"), findField(rigClass, "rightHand")};
     mapTarget = findField(map, "rigTarget");
     mapTwist = findField(map, "trackingRotationOffset");
+    mapShift = findField(map, "trackingPositionOffset");
     auto* bender = findClass(kGame, "", "GorillaIK");
     auto* benders = findClass(kGame, "", "GorillaIKMgr");
     bendUpdate = findMethod(benders, "LateUpdate");
@@ -403,6 +408,17 @@ bool init() {
     auto* photon = findClass("PhotonUnityNetworking", "Photon.Pun", "PhotonNetwork");
     photonName = findMethod(photon, "get_NickName");
     photonPing = findMethod(photon, "GetPing");
+    auto* someone = findClass("PhotonRealtime", "Photon.Realtime", "Player");
+    tableClass = findClass("Photon3Unity3D", "ExitGames.Client.Photon", "Hashtable");
+    constexpr auto TABLE = "ExitGames.Client.Photon.Hashtable";
+    photonMe = findMethod(photon, "get_LocalPlayer");
+    photonRoom = findMethod(photon, "get_CurrentRoom");
+    roomPlayer = findMethod(findClass("PhotonRealtime", "Photon.Realtime", "Room"), "GetPlayer", {INT, BOOL});
+    playerNotes = findMethod(someone, "get_CustomProperties");
+    playerSetNotes = findMethod(someone, "SetCustomProperties", {TABLE, TABLE, "Photon.Realtime.WebFlags"});
+    tableCtor = findMethod(tableClass, ".ctor");
+    tableGet = findMethod(tableClass, "get_Item", {"System.Object"});
+    tableSet = findMethod(tableClass, "set_Item", {"System.Object", "System.Object"});
     physicsGravity = findMethod(physics, "get_gravity");
     timeGetScale = findMethod(time, "get_timeScale");
     windClass = findClass(kGame, "", "ForceVolume");
@@ -462,6 +478,8 @@ bool has(Need n) {
         case Need::Gravity: return physicsGravity;
         case Need::Clock: return timeGetScale;
         case Need::Ping: return photonPing;
+        case Need::Others: return has(Need::Rig) && has(Need::Body) && rigCreator && playerActor && photonMe && photonRoom && roomPlayer && playerNotes &&
+                                  playerSetNotes && tableCtor && tableGet && tableSet;
         case Need::Mic: return netRecorder && micGetOn && micSetOn && micRestart && micSetEcho && micGetRate && micSetRate && micGetBits && micSetBits;
         case Need::Rig: return rigHook != kFailed && rigPost && localRig && rigParts[0] && rigParts[1] && rigParts[2] && mapTarget && mapTwist;
     }
@@ -618,9 +636,9 @@ void place(RigParts const& p, RigPose const& r) {
 }
 // The bot's monkey, for showPlayer
 struct { int actor = -1; std::optional<RigPose> pose; Il2CppObject* rig = nullptr; int seen = 0, frame = 0; } shown;
-bool isShown(Il2CppObject* rig) {
-    auto* who = rigCreator && playerActor ? field<Il2CppObject*>(rig, rigCreator) : nullptr;
-    return who && il2cpp::unbox<int>(invoke(playerActor, who, nullptr, true)).value_or(-1) == shown.actor;
+int actorOf(Il2CppObject* rig) {
+    auto* person = rigCreator && playerActor ? field<Il2CppObject*>(rig, rigCreator) : nullptr;
+    return person ? il2cpp::unbox<int>(invoke(playerActor, person, nullptr, true)).value_or(-1) : -1;
 }
 void placeShown() {
     if (!shown.pose || !shown.rig || shown.frame - shown.seen > 2 || !isAlive(shown.rig)) return;
@@ -634,6 +652,30 @@ void showBody(Il2CppObject* monkey, bool on) {
 void (*beforeRig)();
 void (*afterRig)();
 bool (*bendRig)();
+// Everyone else's monkeys, as they have their turn each frame
+struct Seen {
+    Il2CppObject* rig;
+    int frame, who = -1;
+    bool hidden = false;
+    il2cpp::Ref bender = {}, voice = {};  // scripts on it
+};
+std::vector<Seen> seen;
+bool around(Seen const& s) { return shown.frame - s.frame <= 2 && isAlive(s.rig); }
+Seen* find(int who) {
+    for (auto& s : seen) if (s.who == who && around(s)) return &s;
+    return nullptr;
+}
+Il2CppObject* rigOf(int who) {
+    if (who == kMe) return singleton(localRig);
+    auto* s = find(who);
+    return s ? s->rig : nullptr;
+}
+void see(Il2CppObject* rig) {
+    auto at = std::find_if(seen.begin(), seen.end(), [rig](auto& s) { return s.rig == rig; });
+    if (at == seen.end()) at = seen.insert(seen.end(), Seen{rig, shown.frame});
+    at->frame = shown.frame;
+    if (at->hidden) showBody(rig, false);  // the game shows it again every frame
+}
 bool isMine(Il2CppObject* rig) { return rig && rig == il2cpp::readStaticObject(localRig); }
 }  // namespace
 void beforePostTick(Il2CppObject* self) {
@@ -646,10 +688,11 @@ void afterPostTick(Il2CppObject* self) {
         afterRig();
         shown.frame++;
         placeShown();  // it may have had its turn before you
-    } else if (shown.pose && isShown(self)) {
+    } else if (shown.pose && shown.actor > 0 && actorOf(self) == shown.actor) {
         shown.rig = self, shown.seen = shown.frame;
         placeShown();
     }
+    if (!mine) see(self);
     if (mine && monkeyHidden) showBody(self, false);  // the game shows it again every frame
 }
 
@@ -695,12 +738,13 @@ void bendHook(Il2CppObject* self, MethodInfo const* m) {
 #endif
 
 std::optional<RigPose> rig() {
-    auto p = rigTransforms();
+    auto* r = singleton(localRig);
+    auto p = rigTransforms(r);
     if (!p) return std::nullopt;
     auto body = poseOf(p->body), head = poseOf(p->head), left = poseOf(p->left), right = poseOf(p->right);
     if (!body || !head || !left || !right) return std::nullopt;
-    auto twist = [](size_t i) {
-        auto d = field<Vec3>(field<Il2CppObject*>(singleton(localRig), rigParts[i]), mapTwist);
+    auto twist = [r](size_t i) {
+        auto d = field<Vec3>(field<Il2CppObject*>(r, rigParts[i]), mapTwist);
         return euler(d.x, d.y, d.z);
     };
     return RigPose{*body, *head, *left, *right, twist(1), twist(2), {}};
@@ -1133,28 +1177,30 @@ void Model::setColor(Color c) {
 }
 
 namespace {
-Il2CppObject* ownPart(C type) {  // a script on your own monkey
-    auto* r = singleton(localRig);
+Il2CppObject* partOf(Il2CppObject* r, C type) {  // a script on a monkey
     auto* go = r && type ? call(componentGetObject, r) : nullptr;
     auto* found = go ? call(goGetComponent, go, il2cpp::typeObject(type)) : nullptr;
     return isAlive(found) ? found : nullptr;
 }
-Il2CppObject* boneTransform(Bone b) {
-    static il2cpp::Ref bender;
+Il2CppObject* boneTransform(Bone b, int who) {
+    static il2cpp::Ref mine;
     if (b == Bone::World || !has(Need::Body)) return nullptr;
-    if (!isAlive(bender.get())) bender = il2cpp::Ref(ownPart(bendClass));
+    auto* s = who == kMe ? nullptr : find(who);
+    if (who != kMe && !s) return nullptr;
+    auto& bender = s ? s->bender : mine;
+    if (!isAlive(bender.get())) bender = il2cpp::Ref(partOf(rigOf(who), bendClass));
     auto* t = field<Il2CppObject*>(bender.get(), boneFields[static_cast<size_t>(b) - 1]);
     return isAlive(t) ? t : nullptr;
 }
 }  // namespace
-std::optional<Pose> bone(Bone b) { return poseOf(boneTransform(b)); }
-float monkeySize() {
-    auto* t = boneTransform(Bone::Torso);
+std::optional<Pose> bone(Bone b, int who) { return poseOf(boneTransform(b, who)); }
+float monkeySize(int who) {
+    auto* t = boneTransform(Bone::Torso, who);
     float s = t ? get<Vec3>(trGetLossyScale, t).value_or(Vec3{1, 1, 1}).y : 1;
     return s > 0.01f ? s : 1;
 }
-bool Model::attach(Bone b) {
-    auto *t = transform_.get(), *to = boneTransform(b);
+bool Model::attach(Bone b, int who) {
+    auto *t = transform_.get(), *to = boneTransform(b, who);
     if (!isAlive(t) || (b != Bone::World && !to)) return false;
     call(trSetParent, t, to, false);
     return true;
@@ -1334,17 +1380,21 @@ void setSkyColor(std::optional<Color> c) {
     call(rendererSetMaterial, renderer.get(), paint.get());
 }
 
-void hideMonkey(bool on) {
-    monkeyHidden = on;
-    if (auto* r = singleton(localRig)) showBody(r, !on);
+void hideMonkey(bool on, int who) {
+    if (who == kMe) monkeyHidden = on;
+    else for (auto& s : seen) if (s.who == who) s.hidden = on;
+    if (auto* r = rigOf(who)) showBody(r, !on);
 }
-float voice() {
-    static il2cpp::Ref listener;
-    if (!isAlive(listener.get())) listener = il2cpp::Ref(ownPart(voiceClass));
+float voice(int who) {
+    static il2cpp::Ref mine;
+    auto* s = who == kMe ? nullptr : find(who);
+    if (who != kMe && !s) return 0;
+    auto& listener = s ? s->voice : mine;
+    if (!isAlive(listener.get())) listener = il2cpp::Ref(partOf(rigOf(who), voiceClass));
     return field<float>(listener.get(), voiceField);
 }
-Color monkeyColor() {
-    Color c = field<Color>(singleton(localRig), rigColor, Color{0.45f, 0.3f, 0.2f, 1});
+Color monkeyColor(int who) {
+    Color c = field<Color>(rigOf(who), rigColor, Color{0.45f, 0.3f, 0.2f, 1});
     return {c.r, c.g, c.b, 1};
 }
 
@@ -1352,6 +1402,57 @@ std::string nickname() { return il2cpp::toString(call(photonName, nullptr)); }
 float worldGravity() { return get<Vec3>(physicsGravity, nullptr).value_or(Vec3{}).y; }
 float timeScale() { return get<float>(timeGetScale, nullptr).value_or(1); }
 int ping() { return get<int>(photonPing, nullptr).value_or(0); }
+
+// ---- Other menu users ----
+namespace {
+std::string noteOf(Il2CppObject* person) {
+    auto* table = person ? call(playerNotes, person) : nullptr;
+    auto* key = il2cpp::newString(kNote);
+    auto* value = table ? call(tableGet, table, key) : nullptr;
+    // Anyone can put anything there, so make sure it is text
+    if (!value || il2cpp::classOf(value) != il2cpp::classOf(key)) return "";
+    return il2cpp::toString(value);
+}
+}  // namespace
+void shareNote(std::string const& note) {
+    if (!has(Need::Others)) return;
+    auto* me = call(photonMe, nullptr);
+    il2cpp::Ref table(il2cpp::newObject(tableClass)), key(il2cpp::newString(kNote)), value(note.empty() ? nullptr : il2cpp::newString(note));
+    Il2CppObject* none = nullptr;
+    if (!me || !table.get()) return;
+    call(tableCtor, table.get());
+    call(tableSet, table.get(), key.get(), note.empty() ? none : value.get());
+    call(playerSetNotes, me, table.get(), none, none);
+}
+std::string sharedNote() { return has(Need::Others) ? noteOf(call(photonMe, nullptr)) : ""; }
+std::optional<Body> body(int who) {
+    auto* r = rigOf(who);
+    auto p = rigTransforms(r);
+    if (!p) return std::nullopt;
+    auto head = poseOf(p->head), left = poseOf(p->left), right = poseOf(p->right);
+    if (!head || !left || !right) return std::nullopt;
+    // The game turns and moves the hands a little compared to the controllers. This is the way back.
+    auto controller = [r, size = monkeySize(who)](Pose hand, size_t i) {
+        auto* map = field<Il2CppObject*>(r, rigParts[i]);
+        auto turn = field<Vec3>(map, mapTwist), shift = field<Vec3>(map, mapShift);
+        return Pose{hand.pos - rotate(hand.rot, shift) * size, hand.rot * inverse(euler(turn.x, turn.y, turn.z))};
+    };
+    return Body{*head, controller(*left, 1), controller(*right, 2)};
+}
+std::vector<Note> notes() {
+    std::vector<Note> all;
+    std::erase_if(seen, [](Seen const& s) { return shown.frame - s.frame > 300 || !isAlive(s.rig); });
+    auto* room = has(Need::Others) ? call(photonRoom, nullptr) : nullptr;
+    for (auto& s : seen) {
+        if (!around(s)) continue;
+        int who = actorOf(s.rig);
+        if (who != s.who && s.hidden) s.hidden = false, showBody(s.rig, true);  // the game gave it to someone else
+        s.who = who;
+        if (!room || who <= 0) continue;
+        if (auto text = noteOf(call(roomPlayer, room, who, false)); !text.empty()) all.push_back({who, text});
+    }
+    return all;
+}
 
 std::vector<Zone> zones(ZoneKind kind) {
     std::vector<Zone> all;
