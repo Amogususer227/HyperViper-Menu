@@ -33,7 +33,7 @@ using game::Need, game::Object, game::Shape, game::Tune, game::Quality;
 using In = game::Input;
 using namespace props;
 
-MenuSettings menuSettings;
+constinit MenuSettings menuSettings = {};
 bool menuOpen = false;
 
 std::string Mod::label() const {
@@ -726,6 +726,8 @@ double timerStart = 0;
 float travelled = 0, fps = 72;
 template <bool* Flag> void setFlag() { *Flag = true; }
 template <bool* Flag> void clearFlag() { *Flag = false; }
+template <bool MenuSettings::* M> void setFlagM() { menuSettings.*M = true; }
+template <bool MenuSettings::* M> void clearFlagM() { menuSettings.*M = false; }
 long memoryUsed() {
 #ifdef HV_STEAM
     PROCESS_MEMORY_COUNTERS now{};
@@ -840,6 +842,9 @@ Mod choice(char const* n, int* v, std::vector<char const*> o, Need need = Need::
 }
 template <bool* Flag> Mod flag(char const* n, Need need = Need::None, int group = 0) {
     return toggle(n, need, nullptr, clearFlag<Flag>, setFlag<Flag>, group);
+}
+template <bool MenuSettings::* M> Mod flag(char const* n, Need need = Need::None, int group = 0) {
+    return toggle(n, need, nullptr, clearFlagM<M>, setFlagM<M>, group);
 }
 enum Group { kNoGroup, kGravityGroup, kTime, kSlide, kRain, kFog, kSound, kTurn, kHands, kCap, kCase, kScale, kStretch, kAutoHands };
 
@@ -1345,38 +1350,38 @@ std::vector<Category> build() {
 
     all.push_back({"Menu Settings", {
         action("Turn Everything Off", Need::None, [](Frame&) { turnAllOff(); }),
-        flag<&menuSettings.imgui>("ImGui Menu", Need::Panel),
+        flag<&MenuSettings::imgui>("ImGui Menu", Need::Panel),
         choice("Theme", &menuSettings.theme, {"HyperViper", "ii Orange", "Midnight", "Ocean", "Forest", "Bubblegum", "Blood", "Grape", "Hacker"}),
-        flag<&menuSettings.rainbow>("Rainbow Menu"),
+        flag<&MenuSettings::rainbow>("Rainbow Menu"),
         choice("Menu Size", &menuSettings.size, {"Small", "Normal", "Big"}),
         choice("Click Sound", &menuSettings.sound, {"Creamy", "Click", "Can"}),
         choice("Click Volume", &menuSettings.volume, {"Off", "Quiet", "Normal", "Loud"}),
         choice("Vibration", &menuSettings.haptics, {"Off", "Normal", "Strong"}),
-        flag<&menuSettings.rightHand>("Right Hand Menu [B]"),
-        flag<&menuSettings.flip>("Flip Menu"),
-        flag<&menuSettings.outline>("Outline Menu"),
-        flag<&menuSettings.checkboxes>("Checkbox Buttons"),
-        flag<&menuSettings.rainbowText>("Rainbow Text"),
-        flag<&menuSettings.lower>("Lowercase Mode", Need::None, kCase),
-        flag<&menuSettings.upper>("Uppercase Mode", Need::None, kCase),
-        flag<&menuSettings.smallCaps>("Small-Caps Text", Need::None, kCase),
-        flag<&menuSettings.underline>("Underline Text"),
-        flag<&menuSettings.strike>("Strikethrough Text"),
-        flag<&menuSettings.hidePointer>("Hide Pointer"),
-        flag<&menuSettings.hidePages>("Disable Page Number"),
-        flag<&menuSettings.hideTitle>("Disable Menu Title"),
-        flag<&menuSettings.hideLeave>("Disable Disconnect Button"),
-        flag<&menuSettings.hideSearch>("Disable Search Button"),
-        flag<&menuSettings.hideReturn>("Disable Return Button"),
-        flag<&menuSettings.alphabetical>("Alphabetize Menu"),
-        flag<&menuSettings.slowFade>("Slow Gradient Fade"),
-        flag<&menuSettings.flipFade>("Flip Gradients"),
-        flag<&menuSettings.swapColors>("Swap Button Colors"),
-        flag<&menuSettings.slowFps>("Slow FPS Counter"),
-        flag<&menuSettings.gripless>("Gripless Guns"),
-        flag<&menuSettings.triggerless>("Triggerless Guns"),
-        flag<&menuSettings.gunLeft>("Swap Gun Hand"),
-        flag<&menuSettings.smoothDot>("Smooth Gun Pointer"),
+        flag<&MenuSettings::rightHand>("Right Hand Menu [B]"),
+        flag<&MenuSettings::flip>("Flip Menu"),
+        flag<&MenuSettings::outline>("Outline Menu"),
+        flag<&MenuSettings::checkboxes>("Checkbox Buttons"),
+        flag<&MenuSettings::rainbowText>("Rainbow Text"),
+        flag<&MenuSettings::lower>("Lowercase Mode", Need::None, kCase),
+        flag<&MenuSettings::upper>("Uppercase Mode", Need::None, kCase),
+        flag<&MenuSettings::smallCaps>("Small-Caps Text", Need::None, kCase),
+        flag<&MenuSettings::underline>("Underline Text"),
+        flag<&MenuSettings::strike>("Strikethrough Text"),
+        flag<&MenuSettings::hidePointer>("Hide Pointer"),
+        flag<&MenuSettings::hidePages>("Disable Page Number"),
+        flag<&MenuSettings::hideTitle>("Disable Menu Title"),
+        flag<&MenuSettings::hideLeave>("Disable Disconnect Button"),
+        flag<&MenuSettings::hideSearch>("Disable Search Button"),
+        flag<&MenuSettings::hideReturn>("Disable Return Button"),
+        flag<&MenuSettings::alphabetical>("Alphabetize Menu"),
+        flag<&MenuSettings::slowFade>("Slow Gradient Fade"),
+        flag<&MenuSettings::flipFade>("Flip Gradients"),
+        flag<&MenuSettings::swapColors>("Swap Button Colors"),
+        flag<&MenuSettings::slowFps>("Slow FPS Counter"),
+        flag<&MenuSettings::gripless>("Gripless Guns"),
+        flag<&MenuSettings::triggerless>("Triggerless Guns"),
+        flag<&MenuSettings::gunLeft>("Swap Gun Hand"),
+        flag<&MenuSettings::smoothDot>("Smooth Gun Pointer"),
         toggle("Hide Enabled Mods List", Need::None, nullptr, [] { menuSettings.showList = true; }, [] { menuSettings.showList = false; }),
         toggle("Hide FPS", Need::None, nullptr, [] { menuSettings.showFps = true; }, [] { menuSettings.showFps = false; }),
         flag<&hideFromOthers>("Hide From Menu Users", Need::Others),
