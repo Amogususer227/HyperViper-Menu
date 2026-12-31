@@ -44,6 +44,7 @@ static class UpdaterTests
         string Problem(string a) { try { new Updater(a, key, mine).Ask(); return "none"; } catch (IOException e) { return e.Message; } }
         check(new Updater(url, key, mine).Ask().Version == new Version(1, 10), "1.10 isn't newer than 1.9");
         check(new Updater(url, key, new Version(1, 10, 0, 0)).Ask() == null && new Updater(url, key, new Version(2, 0, 0, 0)).Ask() == null, "it goes back to an older version");
+        check(Updater.First(1 << 20, 50, "http://127.0.0.1:1/x", url).Length == good.Length, "the second address, when the first doesn't work");
         state = "404 Not Found"; check(Problem(url).Contains("no updates yet"), "nothing published: " + Problem(url));
         site.Stop(); check(Problem(url).Contains("internet"), "no internet: " + Problem(url)); check(Problem("").Contains("where to look"), "no address");
 

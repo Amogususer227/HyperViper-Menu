@@ -67,6 +67,19 @@ def refused(what, contains):
 
 
 update("error 404")
+
+
+def first(want, *names):
+    app.stdin.write("first " + " ".join(url.replace("update.bin", n) for n in names) + "\n")
+    app.stdin.flush()
+    got = app.stdout.readline().strip()
+    check(f"first of {names}: {got}", want in got)
+
+
+(site / "here").write_bytes(b"12345")
+first("got 5", "here", "gone")
+first("got 5", "gone", "here")
+first("error 404", "gone", "gone2")
 apk = work / "x.apk"
 apk.write_bytes(b"apk")
 check("first publish", "is public" in send(apk=apk))

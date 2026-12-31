@@ -26,7 +26,7 @@ namespace HyperViper.Steam
         public Update Ask()
         {
             if (address == "") throw new IOException("This copy doesn't know where to look for updates.");
-            var newest = Read(Get(Current(address), Most));
+            var newest = Read(First(Most, 3000, Current(address), address));
             return newest.Version > Mine ? newest : null;
         }
         public Update Read(byte[] all)
@@ -85,6 +85,18 @@ namespace HyperViper.Steam
             }
             catch (IOException) { }  // the normal address still works, just a little late
             return url;
+        }
+        // Right after a build comes out, GitHub can say 404 for its new address for a while, but the normal one works
+        public static byte[] First(int most, int wait, params string[] urls)
+        {
+            IOException why = null;
+            for (int round = 0; round < 2; round++)
+            {
+                if (round > 0) System.Threading.Thread.Sleep(wait);
+                foreach (var url in urls)
+                    try { return Get(url, most); } catch (IOException e) { why = e; }
+            }
+            throw why;
         }
         static byte[] Get(string url, int most)
         {

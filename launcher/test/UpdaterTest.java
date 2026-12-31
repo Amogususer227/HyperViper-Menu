@@ -32,6 +32,7 @@ public class UpdaterTest {
                         break;
                     }
                     case "current": out = Updater.current(c[1]); break;
+                    case "first": out = "got " + Updater.first(1 << 20, 100, Arrays.copyOfRange(c, 1, c.length)).length; break;
                     case "online": {
                         Updater.Answer r = u.online(c[1]);
                         if (!u.isNew(r.build)) out = "current";

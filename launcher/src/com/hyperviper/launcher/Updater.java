@@ -147,7 +147,7 @@ final class Updater {
 
     /** Gets the published build: its line, its signature, then the zip, all in one file so they always match. */
     Answer online(String url) throws Exception {
-        byte[] all = getUrl(current(url), MAX_ZIP);
+        byte[] all = first(MAX_ZIP, 3000, current(url), url);
         int first = newline(all, 0), second = newline(all, first + 1);
         Answer a = new Answer();
         a.build = trusted(new String(all, 0, first, StandardCharsets.UTF_8),
@@ -173,6 +173,21 @@ final class Updater {
             // the normal address still works, just a little late
         }
         return url;
+    }
+
+    /** From the first address that works. Right after a build comes out, GitHub can say 404 for its new address for a while. */
+    static byte[] first(int most, int waitMs, String... urls) throws Exception {
+        IOException why = null;
+        for (int round = 0; round < 2; round++) {
+            if (round > 0) Thread.sleep(waitMs);
+            for (String url : urls)
+                try {
+                    return getUrl(url, most);
+                } catch (IOException e) {
+                    why = e;
+                }
+        }
+        throw why;
     }
 
     private static int newline(byte[] all, int from) throws IOException {
