@@ -6,6 +6,8 @@ game=com.AnotherAxiom.GorillaTag
 lib=libhyperviper-menu.so
 here=$(cd "$(dirname "$0")" && pwd)
 work=/data/local/tmp/hyperviper-menu  # programs can't run from /sdcard
+home=/data/data/$game
+own=$home/code_cache/hyperviper-menu  # for headsets where the game can't run code from $work
 fail() { echo "STOP: $*"; exit 1; }
 
 [ "$(id -u)" = 0 ] || fail "this needs root"
@@ -47,12 +49,35 @@ case "$pid" in *" "*) fail "found more than one Gorilla Tag process: $pid" ;; es
 rm -rf /data/local/tmp/private-platforms "$here/$old"  # files from before the rename
 mkdir -p $work && cp "$here/frida-inject" "$here/load.js" "$here/$lib" $work/ || fail "couldn't copy the files"
 chmod 755 $work $work/frida-inject $work/$lib
+# The same file in the game's own folder, as if the game had put it there
+owner=$(stat -c %u:%g $home 2>/dev/null) && mkdir -p $own && cp "$here/$lib" $own/ && chmod 755 $own $own/$lib && chown -R "$owner" $own \
+    || echo "Couldn't use the game's own folder"
+label=$(stat -c %C $home 2>/dev/null) && [ -n "$label" ] && [ "$label" != "?" ] && chcon -R "$label" $own 2>/dev/null
 
+echo "Headset: $(getprop ro.product.model), Android $(getprop ro.build.version.release), security $(getenforce 2>/dev/null)"
 echo "Loading into Gorilla Tag ($pid)..."
-TMPDIR=/data/local/tmp timeout 60 $work/frida-inject -p "$pid" -s $work/load.js -e
-echo "frida-inject finished with code $?"
-[ -d "/proc/$pid" ] || fail "the game closed or crashed"
-grep -q $lib "/proc/$pid/maps" || fail "the mod didn't load"
+isIn() { grep -q $lib "/proc/$pid/maps"; }
+try=1
+while :; do
+    TMPDIR=/data/local/tmp timeout 60 $work/frida-inject -p "$pid" -s $work/load.js -e
+    code=$?
+    echo "frida-inject finished with code $code"
+    [ -d "/proc/$pid" ] || fail "the game closed or crashed"
+    isIn && break
+    # Once more if it didn't get into the game, because the game may still have been loading
+    [ $code != 0 ] && [ $try = 1 ] || break
+    try=2
+    echo "Trying again in 10 seconds..."
+    sleep 10
+    [ -d "/proc/$pid" ] || fail "the game closed or crashed"
+    isIn && break
+done
+if ! isIn; then
+    echo "What the headset says about it:"
+    logcat -d | grep -E "$lib|avc: +denied.*(frida|hyperviper|$game)" | tail -n 8
+    [ $code = 0 ] || fail "couldn't get into the game (code $code). Restart the headset, turn root on and try again"
+    fail "the headset blocked the menu's file. Send a picture of the Console tab"
+fi
 
 echo "Loaded. Waiting 15 seconds for it to start..."
 sleep 15
