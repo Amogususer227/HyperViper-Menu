@@ -7,7 +7,6 @@ lib=libhyperviper-menu.so
 here=$(cd "$(dirname "$0")" && pwd)
 work=/data/local/tmp/hyperviper-menu  # programs can't run from /sdcard
 home=/data/data/$game
-own=$home/code_cache/hyperviper-menu  # for headsets where the game can't run code from $work
 fail() { echo "STOP: $*"; exit 1; }
 
 [ "$(id -u)" = 0 ] || fail "this needs root"
@@ -47,12 +46,22 @@ pid=$(pidof $game) || fail "the game closed while loading"
 case "$pid" in *" "*) fail "found more than one Gorilla Tag process: $pid" ;; esac
 
 rm -rf /data/local/tmp/private-platforms "$here/$old"  # files from before the rename
-mkdir -p $work && cp "$here/frida-inject" "$here/load.js" "$here/$lib" $work/ || fail "couldn't copy the files"
+mkdir -p $work && rm -f $work/$lib && cp "$here/frida-inject" "$here/load.js" "$here/$lib" $work/ || fail "couldn't copy the files"
 chmod 755 $work $work/frida-inject $work/$lib
-# The same file in the game's own folder, as if the game had put it there
-owner=$(stat -c %u:%g $home 2>/dev/null) && mkdir -p $own && cp "$here/$lib" $own/ && chmod 755 $own $own/$lib && chown -R "$owner" $own \
-    || echo "Couldn't use the game's own folder"
-label=$(stat -c %C $home 2>/dev/null) && [ -n "$label" ] && [ "$label" != "?" ] && chcon -R "$label" $own 2>/dev/null
+# With the usual label of /data/local/tmp, many headsets don't let the game run code from a file there. This is the
+# label of installed apps, which every app may run. Only the menu's own file gets it.
+chcon u:object_r:apk_data_file:s0 $work/$lib || echo "Couldn't label the menu's file"
+# The same file in the game's own folder, as if the game had put it there. Android hides that folder from other apps,
+# also from root that was started by one, so look at it the way the game sees it too.
+put() {
+    owner=$(stat -c %u:%g "$1") && mkdir -p "$1/code_cache/hyperviper-menu" || return 1
+    own=$1/code_cache/hyperviper-menu
+    rm -f "$own/$lib"
+    cp "$here/$lib" "$own/" && chmod 755 "$own" "$own/$lib" && chown -R "$owner" "$own" || return 1
+    label=$(stat -c %C "$1" 2>/dev/null)
+    case "$label" in u:*) chcon -R "$label" "$own" ;; esac
+}
+put "/proc/$pid/root$home" 2>/dev/null || put $home || echo "Couldn't use the game's own folder"
 
 echo "Headset: $(getprop ro.product.model), Android $(getprop ro.build.version.release), security $(getenforce 2>/dev/null)"
 echo "Loading into Gorilla Tag ($pid)..."
